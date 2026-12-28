@@ -1,0 +1,1244 @@
+import {
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  STARTING_ELO,
+  isValidDate,
+  kFactor,
+  previewMatch,
+  replay,
+} from './elo.js';
+
+const appEl = document.getElementById('app');
+const toastEl = document.getElementById('toast');
+
+const EMPTY_DATA = () => ({ players: {}, matches: {} });
+
+const state = {
+  backend: null,
+  demo: false,
+  authReady: false,
+  fatalError: null,
+  user: null,
+  tab: tabFromHash(),
+  loading: true,
+  dbError: null,
+  data: EMPTY_DATA(),
+  computed: replay({}, {}),
+  selectedPlayerId: null,
+  editingPlayerId: null,
+  editMatchId: null,
+  matchForm: null, // { date: 'YYYY-MM-DD', order: [playerId, ...] }
+  dataUnsub: null,
+};
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ESC_MAP[ch]);
+const field = (form, name) => form.elements.namedItem(name);
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function todayLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatDate(iso) {
+  if (!isValidDate(iso)) return iso || '—';
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+function ordinal(n) {
+  const rem100 = n % 100;
+  if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
+  }
+}
+
+function signed(n) {
+  if (n > 0) return `+${n}`;
+  if (n < 0) return `−${Math.abs(n)}`;
+  return '0';
+}
+
+function deltaClass(n) {
+  if (n > 0) return 'delta-pos';
+  if (n < 0) return 'delta-neg';
+  return 'delta-zero';
+}
+
+function tabFromHash() {
+  const tab = location.hash.replace(/^#\/?/, '');
+  return ['stats', 'players', 'add'].includes(tab) ? tab : 'stats';
+}
+
+function playerName(id) {
+  return state.data.players[id]?.name ?? 'Unknown player';
+}
+
+function activePlayerCount() {
+  return Object.values(state.data.players).filter((p) => p.active !== false).length;
+}
+
+const AUTH_MESSAGES = {
+  'auth/invalid-credential': 'Wrong email or password.',
+  'auth/invalid-email': 'That email address looks invalid.',
+  'auth/user-not-found': 'Wrong email or password.',
+  'auth/wrong-password': 'Wrong email or password.',
+  'auth/user-disabled': 'This account has been disabled.',
+  'auth/too-many-requests': 'Too many attempts. Try again in a few minutes.',
+  'auth/network-request-failed': 'Network error. Check your connection and try again.',
+  'auth/unauthorized-domain':
+    'This domain is not authorized in Firebase Authentication. Add it under Authentication → Settings → Authorized domains.',
+  'auth/operation-not-allowed': 'Email/password sign-in is not enabled in the Firebase project.',
+};
+
+function friendlyError(error) {
+  const code = error?.code || '';
+  if (AUTH_MESSAGES[code]) return AUTH_MESSAGES[code];
+  if (/permission[_\s]?denied/i.test(`${code} ${error?.message || ''}`)) {
+    return 'Permission denied by the database rules.';
+  }
+  const message = error?.message || 'Something went wrong.';
+  return code ? `${message} (${code})` : message;
+}
+
+let toastTimer = null;
+
+function showToast(message, type = 'info') {
+  if (!toastEl) return;
+  toastEl.textContent = message;
+  toastEl.className = `toast toast-${type} show`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(
+    () => {
+      toastEl.className = 'toast';
+    },
+    type === 'error' ? 4200 : 2600,
+  );
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Copied to clipboard', 'success');
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    area.remove();
+    showToast(ok ? 'Copied to clipboard' : 'Could not copy — select and copy manually', ok ? 'success' : 'error');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Auth + data subscription                                            */
+/* ------------------------------------------------------------------ */
+
+function handleAuthChange(user) {
+  state.authReady = true;
+  state.user = user;
+  if (state.dataUnsub) {
+    state.dataUnsub();
+    state.dataUnsub = null;
+  }
+  if (!user) {
+    state.data = EMPTY_DATA();
+    state.computed = replay({}, {});
+    state.loading = false;
+    state.dbError = null;
+    state.selectedPlayerId = null;
+    state.editingPlayerId = null;
+    resetMatchForm();
+    state.tab = tabFromHash();
+    render();
+    return;
+  }
+  subscribeData();
+}
+
+function subscribeData() {
+  if (state.dataUnsub) {
+    state.dataUnsub();
+    state.dataUnsub = null;
+  }
+  state.loading = true;
+  state.dbError = null;
+  render();
+  state.dataUnsub = state.backend.subscribeData(
+    (data) => {
+      state.data = { players: data.players || {}, matches: data.matches || {} };
+      state.computed = replay(state.data.players, state.data.matches);
+      state.loading = false;
+      state.dbError = null;
+      if (state.selectedPlayerId && !state.data.players[state.selectedPlayerId]) {
+        state.selectedPlayerId = null;
+      }
+      if (state.editingPlayerId && !state.data.players[state.editingPlayerId]) {
+        state.editingPlayerId = null;
+      }
+      if (state.editMatchId && !state.data.matches[state.editMatchId]) {
+        resetMatchForm();
+      }
+      render();
+    },
+    (error) => {
+      state.loading = false;
+      state.dbError = error || { code: 'unknown', message: 'Could not load data.' };
+      render();
+    },
+  );
+}
+
+async function doLogout() {
+  try {
+    await state.backend.signOut();
+  } catch (error) {
+    showToast(friendlyError(error), 'error');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Match form state                                                    */
+/* ------------------------------------------------------------------ */
+
+function resetMatchForm() {
+  state.matchForm = null;
+  state.editMatchId = null;
+}
+
+function ensureMatchForm() {
+  if (state.matchForm) return;
+  state.matchForm = { date: todayLocal(), order: ['', ''] };
+}
+
+function syncMatchFormFromDom() {
+  if (!state.matchForm) return;
+  const formEl = document.getElementById('match-form');
+  if (!formEl) return;
+  const dateEl = formEl.querySelector('#match-date');
+  if (dateEl) state.matchForm.date = dateEl.value;
+  formEl.querySelectorAll('.place-select').forEach((select, index) => {
+    state.matchForm.order[index] = select.value;
+  });
+}
+
+function goStats() {
+  if (location.hash === '#stats') {
+    state.tab = 'stats';
+    render();
+  } else {
+    location.hash = '#stats';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Actions                                                             */
+/* ------------------------------------------------------------------ */
+
+async function handleLoginSubmit(form) {
+  const email = field(form, 'email').value.trim();
+  const password = field(form, 'password').value;
+  const errorSlot = form.querySelector('.form-error-slot');
+  const button = form.querySelector('button[type="submit"]');
+  if (!email || !password) {
+    errorSlot.innerHTML = '<p class="form-error" role="alert">Enter your email and password.</p>';
+    return;
+  }
+  errorSlot.innerHTML = '';
+  button.disabled = true;
+  button.textContent = 'Signing in…';
+  try {
+    await state.backend.signIn(email, password);
+    // Success is handled by onAuthChange → handleAuthChange().
+  } catch (error) {
+    errorSlot.innerHTML = `<p class="form-error" role="alert">${esc(friendlyError(error))}</p>`;
+    button.disabled = false;
+    button.textContent = 'Sign in';
+    field(form, 'password').focus();
+    field(form, 'password').select();
+  }
+}
+
+function validatePlayerInput(name, initialElo, excludeId = null) {
+  if (!name) return 'Player name is required.';
+  if (name.length > 30) return 'Name must be 30 characters or fewer.';
+  const lower = name.toLowerCase();
+  for (const [id, player] of Object.entries(state.data.players)) {
+    if (id !== excludeId && String(player.name || '').trim().toLowerCase() === lower) {
+      return `There is already a player named ${player.name}.`;
+    }
+  }
+  if (!Number.isInteger(initialElo) || initialElo < 0 || initialElo > 10000) {
+    return 'Starting Elo must be a whole number between 0 and 10000.';
+  }
+  return null;
+}
+
+async function handleAddPlayer(form) {
+  const nameInput = field(form, 'name');
+  const eloInput = field(form, 'initialElo');
+  const name = nameInput.value.trim().replace(/\s+/g, ' ');
+  const eloRaw = eloInput.value.trim();
+  const initialElo = eloRaw === '' ? STARTING_ELO : Number(eloRaw);
+  const error = validatePlayerInput(name, initialElo, null);
+  if (error) {
+    showToast(error, 'error');
+    (error.includes('Elo') ? eloInput : nameInput).focus();
+    return;
+  }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  button.textContent = 'Adding…';
+  try {
+    await state.backend.addPlayer({ name, initialElo });
+    showToast(`${name} added`, 'success');
+    if (form.isConnected) {
+      form.reset();
+      button.disabled = false;
+      button.textContent = 'Add player';
+      nameInput.focus();
+    }
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+    button.disabled = false;
+    button.textContent = 'Add player';
+  }
+}
+
+async function handleSavePlayer(form) {
+  const id = form.dataset.id;
+  if (!state.data.players[id]) return;
+  const name = field(form, 'name').value.trim().replace(/\s+/g, ' ');
+  const elo = Number(field(form, 'initialElo').value.trim());
+  const error = validatePlayerInput(name, elo, id);
+  if (error) {
+    showToast(error, 'error');
+    return;
+  }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    await state.backend.updatePlayer(id, { name, initialElo: elo });
+    state.editingPlayerId = null;
+    showToast('Player updated', 'success');
+    render();
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+    button.disabled = false;
+  }
+}
+
+async function handleTogglePlayer(id) {
+  const player = state.data.players[id];
+  if (!player) return;
+  const active = player.active === false;
+  try {
+    await state.backend.updatePlayer(id, { active });
+    showToast(active ? `${player.name} activated` : `${player.name} deactivated`, 'success');
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+  }
+}
+
+async function handleDeletePlayer(id) {
+  const player = state.data.players[id];
+  if (!player) return;
+  if ((state.computed.stats[id]?.played || 0) > 0) {
+    showToast('This player has matches. Delete those matches first.', 'error');
+    return;
+  }
+  if (!confirm(`Delete player "${player.name}"?`)) return;
+  try {
+    await state.backend.deletePlayer(id);
+    if (state.selectedPlayerId === id) state.selectedPlayerId = null;
+    if (state.editingPlayerId === id) state.editingPlayerId = null;
+    showToast('Player deleted', 'success');
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+  }
+}
+
+function toggleSelectPlayer(id) {
+  if (!state.data.players[id]) return;
+  const wasSelected = state.selectedPlayerId === id;
+  state.selectedPlayerId = wasSelected ? null : id;
+  render();
+  if (!wasSelected) {
+    document.querySelector('.detail-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+function startEditMatch(id) {
+  const match = state.data.matches[id];
+  if (!match) return;
+  const order = Array.isArray(match.order) ? match.order.filter((x) => typeof x === 'string') : [];
+  if (order.length < MIN_PLAYERS) {
+    showToast('This match is corrupted and cannot be edited.', 'error');
+    return;
+  }
+  state.editingPlayerId = null;
+  state.editMatchId = id;
+  state.matchForm = { date: typeof match.date === 'string' ? match.date : todayLocal(), order: [...order] };
+  if (location.hash === '#add') {
+    state.tab = 'add';
+    render();
+  } else {
+    location.hash = '#add';
+  }
+}
+
+function editMatchFromState() {
+  const id = state.editMatchId;
+  if (!id) return null;
+  const match = state.data.matches[id];
+  if (!match) return null;
+  return { id, createdAt: Number(match.createdAt) || 0 };
+}
+
+function updateMatchPreview() {
+  const previewEl = document.getElementById('match-preview');
+  const formEl = document.getElementById('match-form');
+  if (!previewEl || !formEl || !state.matchForm) return;
+  const formState = state.matchForm;
+  const saveBtn = document.getElementById('save-match');
+
+  const selects = [...formEl.querySelectorAll('.place-select')];
+  const counts = {};
+  for (const value of formState.order) {
+    if (value) counts[value] = (counts[value] || 0) + 1;
+  }
+  selects.forEach((select, index) => {
+    const value = formState.order[index];
+    select.classList.toggle('invalid', Boolean(value) && counts[value] > 1);
+  });
+
+  const result = previewMatch(state.data.players, state.data.matches, formState.date, formState.order, editMatchFromState());
+  if (result.error) {
+    previewEl.innerHTML = `<p class="preview-empty">${esc(result.error)}</p>`;
+    if (saveBtn) saveBtn.disabled = true;
+    return;
+  }
+  if (saveBtn) saveBtn.disabled = false;
+
+  const k = kFactor(formState.order.length);
+  const n = formState.order.length;
+  previewEl.innerHTML = `
+    <div class="preview-head">
+      <span class="preview-title">Projected result</span>
+      <span class="hint">K = ${k} for ${n} players</span>
+    </div>
+    <div class="table-wrap">
+      <table class="preview-table">
+        <thead>
+          <tr>
+            <th class="num">Place</th>
+            <th>Player</th>
+            <th class="num">Elo before</th>
+            <th class="num">Change</th>
+            <th class="num">Elo after</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${result.rows
+            .map(
+              (row) => `<tr>
+                <td class="num">${row.place}</td>
+                <td class="player-cell">${esc(playerName(row.id))}</td>
+                <td class="num">${row.before}</td>
+                <td class="num ${deltaClass(row.delta)}">${signed(row.delta)}</td>
+                <td class="num"><strong>${row.after}</strong></td>
+              </tr>`,
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+    ${
+      result.laterCount
+        ? `<p class="hint preview-note">This match is dated before ${result.laterCount} existing match${
+            result.laterCount === 1 ? '' : 'es'
+          }. Saving will recalculate ${result.laterCount === 1 ? 'it' : 'them'} automatically.</p>`
+        : ''
+    }`;
+}
+
+function handleAddPlace() {
+  syncMatchFormFromDom();
+  if (!state.matchForm || state.matchForm.order.length >= MAX_PLAYERS) return;
+  state.matchForm.order.push('');
+  render();
+  document.getElementById(`place-${state.matchForm.order.length - 1}`)?.focus();
+}
+
+function handleRemovePlace(index) {
+  syncMatchFormFromDom();
+  if (!state.matchForm || state.matchForm.order.length <= MIN_PLAYERS) return;
+  state.matchForm.order.splice(index, 1);
+  render();
+  const nextIndex = Math.min(index, state.matchForm.order.length - 1);
+  document.getElementById(`place-${nextIndex}`)?.focus();
+}
+
+async function handleMatchSubmit(form) {
+  syncMatchFormFromDom();
+  const formState = state.matchForm;
+  if (!formState) return;
+  const editId = state.editMatchId;
+  const result = previewMatch(state.data.players, state.data.matches, formState.date, formState.order, editMatchFromState());
+  if (result.error) {
+    showToast(result.error, 'error');
+    return;
+  }
+  const saveBtn = document.getElementById('save-match');
+  const originalLabel = saveBtn ? saveBtn.textContent : '';
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving…';
+  }
+  try {
+    if (editId) {
+      await state.backend.updateMatch(editId, { date: formState.date, order: [...formState.order] });
+    } else {
+      await state.backend.addMatch({ date: formState.date, order: [...formState.order] });
+    }
+    resetMatchForm();
+    showToast(editId ? 'Match updated — ratings recalculated' : 'Match saved', 'success');
+    goStats();
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+    if (saveBtn && saveBtn.isConnected) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = originalLabel;
+    }
+  }
+}
+
+async function handleDeleteMatch(id) {
+  const match = state.data.matches[id];
+  if (!match) return;
+  if (!confirm(`Delete the match from ${formatDate(match.date)}? All ratings will be recalculated.`)) return;
+  try {
+    await state.backend.deleteMatch(id);
+    showToast('Match deleted — ratings recalculated', 'success');
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+function sparkline(values) {
+  const W = 480;
+  const H = 120;
+  const padX = 14;
+  const padY = 16;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min;
+  const x = (i) => (values.length === 1 ? W / 2 : padX + (i / (values.length - 1)) * (W - padX * 2));
+  const y = (v) => (span === 0 ? H / 2 : padY + (1 - (v - min) / span) * (H - padY * 2));
+  const pts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  const last = values.length - 1;
+  const line =
+    values.length > 1
+      ? `<polyline points="${pts.join(' ')}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`
+      : '';
+  const area =
+    values.length > 1
+      ? `<polygon points="${x(0).toFixed(1)},${H} ${pts.join(' ')} ${x(last).toFixed(1)},${H}" fill="url(#spark-fill)" />`
+      : '';
+  return `<svg class="sparkline" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Elo history from ${values[0]} to ${values[last]}">
+    <defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+    ${area}${line}
+    <circle cx="${x(last).toFixed(1)}" cy="${y(values[last]).toFixed(1)}" r="5" fill="currentColor" stroke="var(--surface)" stroke-width="2.5" />
+  </svg>`;
+}
+
+function renderFatal() {
+  return `<main class="auth-page">
+    <section class="auth-card card">
+      <div class="auth-brand"><span class="brand-mark brand-mark-lg">♠</span></div>
+      <h1>Poker Elo</h1>
+      <p class="form-error" role="alert">${esc(state.fatalError)}</p>
+      <p class="muted small">Start the app with <code>npm start</code> from the project folder. The local server reads <code>.env</code> and serves the Firebase config from it.</p>
+    </section>
+  </main>`;
+}
+
+function renderLogin() {
+  return `<main class="auth-page">
+    <section class="auth-card card">
+      <div class="auth-brand"><span class="brand-mark brand-mark-lg">♠</span></div>
+      <h1>Poker Elo</h1>
+      <p class="muted">Private tracker for your poker nights. Sign in to continue.</p>
+      <form id="login-form" class="stack" novalidate>
+        <div class="field">
+          <label for="login-email">Email</label>
+          <input id="login-email" name="email" type="email" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+        </div>
+        <div class="form-error-slot"></div>
+        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+      </form>
+    </section>
+    <p class="auth-foot">Owner access only · Ratings are recalculated from match history</p>
+  </main>`;
+}
+
+function renderSetupError() {
+  const user = state.user;
+  const root = state.backend?.dataRoot || 'pokerElo';
+  const project = state.backend?.projectId || 'your Firebase project';
+  const denied = /permission[_\s]?denied/i.test(`${state.dbError?.code || ''} ${state.dbError?.message || ''}`);
+
+  if (!denied) {
+    return `<main class="auth-page">
+      <section class="auth-card card setup-card">
+        <div class="auth-brand"><span class="brand-mark brand-mark-lg">♠</span></div>
+        <h1>Couldn’t load your data</h1>
+        <p class="form-error" role="alert">${esc(friendlyError(state.dbError))}</p>
+        <div class="setup-actions">
+          <button type="button" class="btn btn-primary" data-action="retry-data">Retry</button>
+          <button type="button" class="btn btn-secondary" data-action="logout">Log out</button>
+        </div>
+      </section>
+    </main>`;
+  }
+
+  const rulesBlock =
+    `"${root}": {\n` +
+    `  ".read": "auth != null && auth.uid === '${user.uid}'",\n` +
+    `  ".write": "auth != null && auth.uid === '${user.uid}'"\n` +
+    `}`;
+
+  return `<main class="auth-page">
+    <section class="auth-card card setup-card">
+      <div class="auth-brand"><span class="brand-mark brand-mark-lg">♠</span></div>
+      <h1>Database rules need your account</h1>
+      <p class="muted">You’re signed in as <strong>${esc(user.email)}</strong>, but Firebase denied access to <code>${esc(root)}</code> in <code>${esc(project)}</code>.</p>
+      <ol class="setup-steps">
+        <li>Open <strong>Firebase Console → Realtime Database → Rules</strong> for <code>${esc(project)}</code>.</li>
+        <li>Add the block below <strong>inside <code>"rules"</code></strong>, next to your existing rules (for example <code>"users"</code>). Don’t remove or change anything that is already there, then press <strong>Publish</strong>.</li>
+        <li>Come back and press <strong>Retry</strong>.</li>
+      </ol>
+      <div class="code-head">
+        <span class="stat-label">Your owner UID</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="copy" data-copy="${esc(user.uid)}">Copy UID</button>
+      </div>
+      <code class="uid-box">${esc(user.uid)}</code>
+      <div class="code-head">
+        <span class="stat-label">Rule block to add</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="copy" data-copy="${esc(rulesBlock)}">Copy block</button>
+      </div>
+      <pre class="code-block"><code>${esc(rulesBlock)}</code></pre>
+      <p class="hint">Heads-up: if your database has <code>".read": true</code> or <code>".write": true</code> directly under <code>"rules"</code>, that overrides this block and leaves <code>${esc(root)}</code> public. See README.md for a full rules example that keeps react-notes working.</p>
+      <div class="setup-actions">
+        <button type="button" class="btn btn-primary" data-action="retry-data">Retry</button>
+        <button type="button" class="btn btn-secondary" data-action="logout">Log out</button>
+      </div>
+    </section>
+  </main>`;
+}
+
+function tabLink(tab, label) {
+  const active = state.tab === tab;
+  return `<a href="#${tab}" class="tab${active ? ' active' : ''}"${active ? ' aria-current="page"' : ''}>${label}</a>`;
+}
+
+function renderShell(content) {
+  const user = state.user;
+  return `<header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#stats"><span class="brand-mark">♠</span><span>Poker Elo</span></a>
+        <nav class="tabs" aria-label="Sections">
+          ${tabLink('stats', 'Full statistics')}
+          ${tabLink('players', 'Players')}
+          ${tabLink('add', 'Add match')}
+        </nav>
+        <div class="account">
+          ${
+            state.demo
+              ? '<span class="tag tag-accent">demo</span>'
+              : `<span class="account-email" title="${esc(user.email)}">${esc(user.email)}</span>
+                 <button type="button" class="btn btn-ghost btn-sm" data-action="logout">Log out</button>`
+          }
+        </div>
+      </div>
+    </header>
+    <main class="page">
+      ${
+        state.demo
+          ? '<div class="demo-banner">Demo mode — sample data lives only in this browser tab and is not saved to Firebase. <a href="./">Open the real app</a></div>'
+          : ''
+      }
+      ${content}
+      ${
+        state.demo
+          ? ''
+          : `<footer class="foot"><span>Signed in as ${esc(user.email)}</span><span class="foot-uid">UID <code>${esc(user.uid)}</code><button type="button" class="btn btn-ghost btn-sm" data-action="copy" data-copy="${esc(user.uid)}">Copy</button></span></footer>`
+      }
+    </main>`;
+}
+
+function renderLoading() {
+  return '<div class="card empty-card"><p class="muted">Loading your games…</p></div>';
+}
+
+// Players shown in the UI: everyone active, plus inactive players who still have
+// matches in the history. Ranks are renumbered so hidden players leave no gaps.
+function visibleRanking() {
+  return state.computed.ranking
+    .filter(({ id }) => state.computed.stats[id].played > 0 || state.data.players[id]?.active !== false)
+    .map(({ id }, index) => ({ id, rank: index + 1 }));
+}
+
+function statBox(label, value, cls = '') {
+  return `<div class="stat-box"><span class="stat-label">${esc(label)}</span><strong class="stat-box-value ${cls}">${esc(String(value))}</strong></div>`;
+}
+
+function renderPlayerDetail(id) {
+  const player = state.data.players[id];
+  if (!player) return '';
+  const stats = state.computed.stats[id];
+  const rankEntry = visibleRanking().find((r) => r.id === id);
+  const history = state.computed.history[id] || [];
+  const series = [stats.initialElo, ...history.map((h) => h.after)];
+  const recent = [...history].reverse();
+  return `<section class="card detail-card" id="player-detail">
+    <div class="card-head">
+      <div>
+        <h2>${esc(player.name)}</h2>
+        <p class="muted small">${rankEntry ? `Rank #${rankEntry.rank} · ` : ''}${stats.elo} Elo${player.active === false ? ' · inactive' : ''}</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="close-player">Close</button>
+    </div>
+    ${
+      history.length
+        ? sparkline(series)
+        : '<p class="muted small">No matches played yet — the Elo chart appears after their first game.</p>'
+    }
+    <div class="detail-grid">
+      ${statBox('Wins', stats.played ? `${stats.wins} of ${stats.played}` : '—')}
+      ${statBox('Win rate', stats.played ? `${Math.round(stats.winRate * 100)}%` : '—')}
+      ${statBox('Avg finish', stats.avgPlace === null ? '—' : stats.avgPlace.toFixed(2))}
+      ${statBox('Best finish', stats.bestPlace === null ? '—' : ordinal(stats.bestPlace))}
+      ${statBox('Peak Elo', stats.peakElo)}
+      ${statBox('Lowest Elo', stats.lowElo)}
+      ${statBox('Biggest gain', stats.biggestGain ? signed(stats.biggestGain) : '—', stats.biggestGain ? 'delta-pos' : '')}
+      ${statBox('Biggest loss', stats.biggestLoss ? signed(stats.biggestLoss) : '—', stats.biggestLoss ? 'delta-neg' : '')}
+    </div>
+    ${
+      recent.length
+        ? `<h3 class="subhead">Match log</h3>
+           <ul class="player-log">
+             ${recent
+               .map(
+                 (h) => `<li class="log-item">
+                   <span class="log-date">${formatDate(h.date)}</span>
+                   <span class="log-place muted">${ordinal(h.place)} of ${h.playerCount}</span>
+                   <span class="log-change ${deltaClass(h.delta)}">${signed(h.delta)}</span>
+                   <span class="log-after">→ ${h.after}</span>
+                 </li>`,
+               )
+               .join('')}
+           </ul>`
+        : ''
+    }
+  </section>`;
+}
+
+function renderHistory() {
+  const matches = [...state.computed.matches].reverse();
+  if (!matches.length) {
+    return `<section class="card empty-card">
+      <h2>Match history</h2>
+      <p class="muted">No matches yet. Record your first game and the ratings will appear here.</p>
+      <a class="btn btn-primary" href="#add">+ Add match</a>
+    </section>`;
+  }
+  return `<section class="card">
+    <div class="card-head">
+      <h2>Match history</h2>
+      <span class="muted small">${matches.length} ${matches.length === 1 ? 'match' : 'matches'} · newest first</span>
+    </div>
+    <ol class="match-list">
+      ${matches
+        .map(
+          (match) => `<li class="match-item">
+            <div class="match-head">
+              <div><strong>${formatDate(match.date)}</strong><span class="muted small"> · ${match.playerCount} players</span></div>
+              <div class="match-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-action="edit-match" data-id="${esc(match.id)}">Edit</button>
+                <button type="button" class="btn btn-danger btn-sm" data-action="delete-match" data-id="${esc(match.id)}">Delete</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="match-table">
+                <tbody>
+                  ${match.participants
+                    .map(
+                      (row) => `<tr>
+                        <td class="num place-col">${row.place}</td>
+                        <td class="player-cell">${esc(playerName(row.id))}</td>
+                        <td class="num delta-col ${deltaClass(row.delta)}">${signed(row.delta)}</td>
+                        <td class="num elo-col muted">${row.before} → <strong>${row.after}</strong></td>
+                      </tr>`,
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </li>`,
+        )
+        .join('')}
+    </ol>
+  </section>`;
+}
+
+function renderStats() {
+  const players = state.data.players;
+  const { stats } = state.computed;
+  const playerCount = Object.keys(players).length;
+  if (!playerCount) {
+    return `<section class="card empty-card">
+      <div class="empty-icon">♠</div>
+      <h2>Welcome to your poker Elo tracker</h2>
+      <p class="muted">Add your friends in the Players tab, then record each game’s finishing order in Add match. Ratings and statistics are calculated automatically.</p>
+      <a class="btn btn-primary" href="#players">Add your first player</a>
+    </section>`;
+  }
+
+  const ranking = visibleRanking();
+  const top = ranking[0];
+  const matchCount = state.computed.matches.length;
+  const lastMatch = matchCount ? state.computed.matches[matchCount - 1] : null;
+  const selectedId = state.selectedPlayerId && ranking.some((r) => r.id === state.selectedPlayerId) ? state.selectedPlayerId : null;
+
+  return `<section class="summary-grid">
+      <div class="card stat-card">
+        <span class="stat-label">Leader</span>
+        <strong class="stat-value">${top ? esc(players[top.id].name) : '—'}</strong>
+        <span class="stat-sub">${top ? `${stats[top.id].elo} Elo` : 'No ranked players yet'}</span>
+      </div>
+      <div class="card stat-card">
+        <span class="stat-label">Matches recorded</span>
+        <strong class="stat-value">${matchCount}</strong>
+        <span class="stat-sub">${lastMatch ? `Latest: ${formatDate(lastMatch.date)}` : 'No matches yet'}</span>
+      </div>
+      <div class="card stat-card">
+        <span class="stat-label">Players</span>
+        <strong class="stat-value">${ranking.length}</strong>
+        <span class="stat-sub">${activePlayerCount()} active</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Leaderboard</h2>
+        <a class="btn btn-secondary btn-sm" href="#add">+ Add match</a>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table leaderboard">
+          <thead>
+            <tr>
+              <th class="num">#</th>
+              <th>Player</th>
+              <th class="num">Elo</th>
+              <th class="num">Played</th>
+              <th class="num col-wins">Wins</th>
+              <th class="num col-avg">Avg finish</th>
+              <th class="num col-best">Best</th>
+              <th class="num">Last</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ranking
+              .map(({ id, rank }) => {
+                const s = stats[id];
+                const p = players[id];
+                const selected = selectedId === id;
+                return `<tr class="clickable${selected ? ' selected' : ''}" data-action="select-player" data-id="${esc(id)}">
+                  <td class="num rank">${rank}</td>
+                  <td class="player-cell"><button type="button" class="player-link" data-action="select-player" data-id="${esc(id)}" aria-expanded="${selected}" aria-controls="player-detail">${esc(p.name)}</button>${p.active === false ? ' <span class="tag">inactive</span>' : ''}</td>
+                  <td class="num"><strong>${s.elo}</strong></td>
+                  <td class="num">${s.played}</td>
+                  <td class="num col-wins">${s.wins}</td>
+                  <td class="num col-avg">${s.avgPlace === null ? '—' : s.avgPlace.toFixed(2)}</td>
+                  <td class="num col-best">${s.bestPlace === null ? '—' : ordinal(s.bestPlace)}</td>
+                  <td class="num ${s.lastDelta === null ? '' : deltaClass(s.lastDelta)}">${s.lastDelta === null ? '—' : signed(s.lastDelta)}</td>
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint table-hint">Select a player to see their Elo history and match log.</p>
+    </section>
+
+    ${selectedId ? renderPlayerDetail(selectedId) : ''}
+    ${renderHistory()}`;
+}
+
+function renderPlayers() {
+  const players = state.data.players;
+  const stats = state.computed.stats;
+  const entries = Object.entries(players).sort(
+    ([ia, a], [ib, b]) => String(a.name).localeCompare(String(b.name)) || ia.localeCompare(ib),
+  );
+
+  const rows = entries
+    .map(([id, player]) => {
+      const s = stats[id];
+      const active = player.active !== false;
+      const isEditing = state.editingPlayerId === id;
+      const deleteTitle = s.played > 0 ? ' title="This player has matches. Delete those matches first."' : '';
+      return `<tr>
+          <td class="player-cell"><span class="player-name">${esc(player.name)}</span></td>
+          <td class="num"><strong>${s.elo}</strong></td>
+          <td class="num">${s.played}</td>
+          <td>${active ? '<span class="status status-on">Active</span>' : '<span class="status status-off">Inactive</span>'}</td>
+          <td class="actions-cell">
+            <div class="row-actions">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="edit-player" data-id="${esc(id)}">Edit</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-player" data-id="${esc(id)}">${active ? 'Deactivate' : 'Activate'}</button>
+              <button type="button" class="btn btn-danger btn-sm" data-action="delete-player" data-id="${esc(id)}" ${s.played > 0 ? 'disabled' : ''}${deleteTitle}>Delete</button>
+            </div>
+          </td>
+        </tr>
+        ${
+          isEditing
+            ? `<tr class="edit-row">
+                <td colspan="5">
+                  <form class="player-edit-form inline-form" data-id="${esc(id)}" novalidate>
+                    <div class="field grow">
+                      <label for="edit-name-${esc(id)}">Name</label>
+                      <input id="edit-name-${esc(id)}" name="name" type="text" maxlength="30" value="${esc(player.name)}" autocomplete="off" required autofocus />
+                    </div>
+                    <div class="field field-narrow">
+                      <label for="edit-elo-${esc(id)}">Starting Elo</label>
+                      <input id="edit-elo-${esc(id)}" name="initialElo" type="number" step="1" min="0" max="10000" value="${s.initialElo}" required />
+                    </div>
+                    <div class="edit-actions">
+                      <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-action="cancel-edit-player">Cancel</button>
+                    </div>
+                  </form>
+                  ${
+                    s.played > 0
+                      ? `<p class="hint">Changing the starting Elo recalculates all ${s.played} of ${esc(player.name)}’s match${s.played === 1 ? '' : 'es'}.</p>`
+                      : ''
+                  }
+                </td>
+              </tr>`
+            : ''
+        }`;
+    })
+    .join('');
+
+  return `<section class="card">
+      <div class="card-head">
+        <h2>Add player</h2>
+      </div>
+      <form id="add-player-form" class="inline-form" novalidate>
+        <div class="field grow">
+          <label for="new-player-name">Name</label>
+          <input id="new-player-name" name="name" type="text" maxlength="30" placeholder="e.g. Alice" autocomplete="off" required />
+        </div>
+        <div class="field field-narrow">
+          <label for="new-player-elo">Starting Elo</label>
+          <input id="new-player-elo" name="initialElo" type="number" step="1" min="0" max="10000" value="${STARTING_ELO}" required />
+        </div>
+        <button type="submit" class="btn btn-primary">Add player</button>
+      </form>
+      <p class="hint">New players start at ${STARTING_ELO} Elo unless you change it. Players can be renamed, deactivated or deleted later.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Players</h2>
+        <span class="muted small">${entries.length} total · ${activePlayerCount()} active</span>
+      </div>
+      ${
+        entries.length
+          ? `<div class="table-wrap">
+              <table class="data-table players-table">
+                <thead>
+                  <tr>
+                    <th>Player</th>
+                    <th class="num">Elo</th>
+                    <th class="num">Played</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>`
+          : '<p class="muted">No players yet. Add the first one above.</p>'
+      }
+    </section>`;
+}
+
+function renderPlaceRow(index, selectedId, count, available) {
+  const options = available
+    .map(
+      ([id, player]) =>
+        `<option value="${esc(id)}"${id === selectedId ? ' selected' : ''}>${esc(player.name)}${player.active === false ? ' (inactive)' : ''}</option>`,
+    )
+    .join('');
+  const removeDisabled = count <= MIN_PLAYERS ? ' disabled' : '';
+  return `<div class="place-row">
+      <label class="place-label" for="place-${index}">${ordinal(index + 1)}</label>
+      <select id="place-${index}" class="place-select" data-index="${index}">
+        <option value="">Select player…</option>
+        ${options}
+      </select>
+      <button type="button" class="icon-btn" data-action="remove-place" data-index="${index}" aria-label="Remove ${ordinal(index + 1)} place" title="Remove place"${removeDisabled}>×</button>
+    </div>`;
+}
+
+function renderAddMatch() {
+  ensureMatchForm();
+  const formState = state.matchForm;
+  const editMatch = state.editMatchId ? state.data.matches[state.editMatchId] : null;
+  const editing = Boolean(editMatch);
+  const available = Object.entries(state.data.players)
+    .filter(([id, p]) => p.active !== false || formState.order.includes(id))
+    .sort(([, a], [, b]) => String(a.name).localeCompare(String(b.name)));
+
+  if (!editing && available.length < MIN_PLAYERS) {
+    return `<section class="card empty-card">
+      <h2>Not enough players yet</h2>
+      <p class="muted">You need at least ${MIN_PLAYERS} active players before you can record a match.</p>
+      <a class="btn btn-primary" href="#players">Go to Players</a>
+    </section>`;
+  }
+
+  return `<section class="card">
+    <div class="card-head">
+      <div>
+        <h2>${editing ? 'Edit match' : 'Add new match'}</h2>
+        <p class="muted small">${
+          editing
+            ? 'Change the date or finishing order. Every affected match is recalculated automatically.'
+            : 'Pick the date, then choose players in finishing order — 1st place first.'
+        }</p>
+      </div>
+    </div>
+    <form id="match-form" class="match-form" novalidate>
+      <div class="field field-date">
+        <label for="match-date">Date</label>
+        <input id="match-date" name="date" type="date" value="${esc(formState.date)}" required />
+      </div>
+      <div class="places" id="place-rows">
+        ${formState.order.map((pid, idx) => renderPlaceRow(idx, pid, formState.order.length, available)).join('')}
+      </div>
+      <div class="places-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="add-place" ${formState.order.length >= MAX_PLAYERS ? 'disabled' : ''}>+ Add player</button>
+        <span class="hint">${MIN_PLAYERS}–${MAX_PLAYERS} players. Add one place per participant.</span>
+      </div>
+      <div id="match-preview" class="preview" aria-live="polite"></div>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="save-match" disabled>${editing ? 'Save changes' : 'Save match'}</button>
+        ${editing ? '<button type="button" class="btn btn-secondary" data-action="cancel-edit-match">Cancel</button>' : ''}
+      </div>
+    </form>
+  </section>`;
+}
+
+function renderApp() {
+  let content;
+  if (state.loading) content = renderLoading();
+  else if (state.tab === 'players') content = renderPlayers();
+  else if (state.tab === 'add') content = renderAddMatch();
+  else content = renderStats();
+  return renderShell(content);
+}
+
+function render() {
+  if (state.fatalError) {
+    appEl.innerHTML = renderFatal();
+    return;
+  }
+  if (!state.authReady) {
+    appEl.innerHTML = '<div class="boot">Loading…</div>';
+    return;
+  }
+  if (!state.user) {
+    appEl.innerHTML = renderLogin();
+    return;
+  }
+  if (state.dbError) {
+    appEl.innerHTML = renderSetupError();
+    return;
+  }
+  appEl.innerHTML = renderApp();
+  if (state.tab === 'add' && !state.loading) updateMatchPreview();
+}
+
+/* ------------------------------------------------------------------ */
+/* Routing + events                                                    */
+/* ------------------------------------------------------------------ */
+
+function handleRoute() {
+  const next = tabFromHash();
+  if (state.tab === 'add' && next !== 'add') resetMatchForm();
+  state.tab = next;
+  if (state.user && !state.dbError && next === 'add') ensureMatchForm();
+  render();
+}
+
+function handleMatchFieldEvent(event) {
+  const target = event.target;
+  if (!state.matchForm || !target?.classList) return;
+  if (target.id === 'match-date') {
+    state.matchForm.date = target.value;
+    updateMatchPreview();
+  } else if (target.classList.contains('place-select')) {
+    state.matchForm.order[Number(target.dataset.index)] = target.value;
+    updateMatchPreview();
+  }
+}
+
+appEl.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-action]');
+  if (!target || !appEl.contains(target) || target.disabled) return;
+  const action = target.dataset.action;
+  const id = target.dataset.id;
+  switch (action) {
+    case 'logout':
+      doLogout();
+      break;
+    case 'retry-data':
+      subscribeData();
+      break;
+    case 'copy':
+      copyText(target.dataset.copy || '');
+      break;
+    case 'select-player':
+      toggleSelectPlayer(id);
+      break;
+    case 'close-player':
+      state.selectedPlayerId = null;
+      render();
+      break;
+    case 'edit-match':
+      startEditMatch(id);
+      break;
+    case 'delete-match':
+      handleDeleteMatch(id);
+      break;
+    case 'cancel-edit-match':
+      resetMatchForm();
+      goStats();
+      break;
+    case 'add-place':
+      handleAddPlace();
+      break;
+    case 'remove-place':
+      handleRemovePlace(Number(target.dataset.index));
+      break;
+    case 'edit-player':
+      state.editingPlayerId = id;
+      render();
+      document.getElementById(`edit-name-${id}`)?.focus();
+      break;
+    case 'cancel-edit-player':
+      state.editingPlayerId = null;
+      render();
+      break;
+    case 'toggle-player':
+      handleTogglePlayer(id);
+      break;
+    case 'delete-player':
+      handleDeletePlayer(id);
+      break;
+    default:
+      break;
+  }
+});
+
+appEl.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  if (form.id === 'login-form') {
+    event.preventDefault();
+    handleLoginSubmit(form);
+  } else if (form.id === 'add-player-form') {
+    event.preventDefault();
+    handleAddPlayer(form);
+  } else if (form.classList.contains('player-edit-form')) {
+    event.preventDefault();
+    handleSavePlayer(form);
+  } else if (form.id === 'match-form') {
+    event.preventDefault();
+    handleMatchSubmit(form);
+  }
+});
+
+appEl.addEventListener('input', handleMatchFieldEvent);
+appEl.addEventListener('change', handleMatchFieldEvent);
+window.addEventListener('hashchange', handleRoute);
+
+/* ------------------------------------------------------------------ */
+/* Boot                                                                */
+/* ------------------------------------------------------------------ */
+
+async function init() {
+  const demo = new URLSearchParams(location.search).has('demo');
+  state.demo = demo;
+  try {
+    if (demo) {
+      const { createDemoBackend } = await import('./demo-backend.js');
+      state.backend = await createDemoBackend();
+    } else {
+      const [{ createFirebaseBackend }, { firebaseConfig, DATA_ROOT }] = await Promise.all([
+        import('./firebase-backend.js'),
+        import('./config.js'),
+      ]);
+      state.backend = await createFirebaseBackend(firebaseConfig, DATA_ROOT || 'pokerElo');
+    }
+  } catch (error) {
+    state.authReady = true;
+    state.fatalError =
+      error?.message ||
+      'Could not load the app configuration. Make sure the app is served by `npm start` (server.js generates /js/config.js from .env).';
+    render();
+    return;
+  }
+  state.backend.onAuthChange(handleAuthChange);
+}
+
+init();

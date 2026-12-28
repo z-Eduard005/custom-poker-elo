@@ -1,0 +1,12 @@
+{
+  "name": "custom-poker-elo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private poker Elo tracker — static HTML/JS app backed by Firebase",
+  "scripts": {
+    "start": "node server.js",
+    "build": "node scripts/build.js",
+    "test": "node --test"
+  }
+}

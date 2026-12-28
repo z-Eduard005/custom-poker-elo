@@ -1,0 +1,311 @@
+# Poker Elo
+
+A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by Firebase
+(Authentication + Realtime Database).
+
+- **Full statistics** – leaderboard, selectable player detail (Elo chart, wins, win rate, average/best finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
+- **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
+- **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
+
+The Elo formula is the original one:
+
+```
+K = { 2: 10, 3: 12, 4: 15, 5: 18, 6: 20, 7: 22, 8: 24, 9: 25 }[playerCount]
+S = (n - 1 - i) / (n - 1)                 // i = finishing index, 0 = 1st place
+E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / 400))
+delta = Math.round(K * (S - E))
+```
+
+Matches are the single source of truth: only players and matches are stored, and ratings/stats are
+derived by replaying matches in chronological order (`date`, then creation time, then id).
+
+---
+
+## Quick start
+
+Requires Node.js 18+ (no npm install needed — there are no dependencies).
+
+```bash
+npm start
+```
+
+Then open:
+
+- Real app (Firebase): <http://localhost:5173>
+- Demo mode (in-memory sample data, no Firebase access): <http://localhost:5173/?demo=1>
+
+`server.js` is a tiny zero-dependency static server. It reads `.env` from this folder and serves a
+generated `/js/config.js` module with the Firebase web config, so credentials are not stored in
+the HTML/JS source. `.env`, `server.js`, `package.json` and dotfiles are never served.
+
+`npm start` is for local development only. For Netlify, `npm run build` creates a `dist/` folder
+with the static files and a generated `dist/js/config.js`; see [Deploying to Netlify](#deploying-to-netlify).
+
+### Demo mode
+
+`/?demo=1` runs the same UI against an in-memory backend seeded with five players and four
+matches. Nothing is saved and Firebase is never contacted, so it is a safe way to try the UI.
+
+---
+
+## Configuration (`.env`)
+
+`.env` is gitignored. Copy `.env.example` to `.env` and fill it in (it is already populated for the
+shared `react-notes` project, `db-todo-40986`):
+
+| Key | Purpose |
+| --- | --- |
+| `FIREBASE_API_KEY` | Firebase web config: `apiKey` |
+| `FIREBASE_AUTH_DOMAIN` | Firebase web config: `authDomain` |
+| `FIREBASE_DATABASE_URL` | Firebase web config: `databaseURL` |
+| `FIREBASE_PROJECT_ID` | Firebase web config: `projectId` |
+| `FIREBASE_STORAGE_BUCKET` | Firebase web config: `storageBucket` (optional for this app) |
+| `FIREBASE_MESSAGING_SENDER_ID` | Firebase web config: `messagingSenderId` |
+| `FIREBASE_APP_ID` | Firebase web config: `appId` |
+| `POKER_ELO_DATA_ROOT` | Database node used by this app. Default `pokerElo` — do not change it to an existing node. |
+| `PORT` | Local server port. Default `5173` |
+| `HOST` | Optional bind address. Default `127.0.0.1` |
+
+Real environment variables (`FIREBASE_API_KEY=... npm start`) override values from `.env`.
+
+Firebase web config values are not secrets in the traditional sense (they ship to every browser),
+but the `.env` file is still kept out of git. Access is controlled by Authentication and Database
+rules.
+
+## Signing in
+
+- Email/password sign-in only. There is **no sign-up form** — use the owner account that already
+  exists in the Firebase project (the same one used for `react-notes`).
+- Sessions persist in the browser until you press **Log out**.
+- On the production domain, add the domain under **Firebase Console → Authentication → Settings →
+  Authorized domains** (localhost works for local development).
+- Your UID is shown in the footer of the app (with a Copy button). If the database denies access,
+  the app shows a setup screen with your UID and the exact rule block to paste.
+
+---
+
+## Sharing the Firebase project with `react-notes`
+
+This app reuses the existing Firebase project `db-todo-40986` and its Realtime Database. To avoid
+touching anything that belongs to `react-notes`, **all reads and writes go through one dedicated
+node**:
+
+```
+pokerElo/                     <- POKER_ELO_DATA_ROOT (default)
+  players/
+    <playerId>/
+      name        string
+      initialElo  number (default 1000)
+      active      boolean
+      createdAt   number (ms timestamp)
+  matches/
+    <matchId>/
+      date        "YYYY-MM-DD"
+      order       [playerId, ...]   // 1st place first, 2..9 entries
+      createdAt   number (ms timestamp)
+```
+
+Nothing else in the database is read or written — not `users`, not `server-status-data`, not the
+root. The code paths in `js/firebase-backend.js` are hard-wired under `POKER_ELO_DATA_ROOT`.
+
+Existing nodes seen in the database: `users` (used by `react-notes`: profile at `users/{uid}` with
+notes under `users/{uid}/notes`) and `server-status-data`. `pokerElo` was confirmed unused before
+this app was created.
+
+### Database rules — important
+
+Firebase Realtime Database rules cascade: **a `.read`/`.write` grant at the database root cannot be
+revoked by rules on a child node.** The current database root is publicly readable (an
+unauthenticated `GET .../.json?shallow=true` returns `{"server-status-data":true,"users":true}`),
+which strongly suggests the rules currently contain an open root rule such as
+`".read": true` (and possibly `".write": true`).
+
+That means:
+
+- The app works against Firebase right now, **but anyone who knows the database URL can read
+  `pokerElo`** (and possibly write it) while the root stays open.
+- Adding the `pokerElo` block below **without removing the root-level `.read`/`.write`** will not
+  protect anything, because the root grant wins.
+
+#### Step 1 — add the owner-only block
+
+Your owner UID is shown in the app footer (once signed in) and on the setup screen if access is
+denied. In **Firebase Console → Realtime Database → Rules**, add this block **inside `"rules"`**,
+next to the existing keys:
+
+```json
+"pokerElo": {
+  ".read": "auth != null && auth.uid === 'YOUR_OWNER_UID'",
+  ".write": "auth != null && auth.uid === 'YOUR_OWNER_UID'"
+}
+```
+
+Replace `YOUR_OWNER_UID` with your UID (the app's copy button gives you the block already filled
+in). Make sure there is **no** `".read": true` or `".write": true` at the root of `"rules"` (or at
+`"pokerElo"`), otherwise this block is overridden.
+
+#### Step 2 — full rules example that keeps `react-notes` working
+
+Before changing anything, **copy your current rules into a text file as a backup**. Then, if the
+current rules are the open default (root `.read`/`.write` = true), the following replacement
+protects `pokerElo` while preserving how `react-notes` and `server-status-data` work today:
+
+```json
+{
+  "rules": {
+    "users": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+    "server-status-data": {
+      ".read": true,
+      ".write": true
+    },
+    "pokerElo": {
+      ".read": "auth != null && auth.uid === 'YOUR_OWNER_UID'",
+      ".write": "auth != null && auth.uid === 'YOUR_OWNER_UID'"
+    }
+  }
+}
+```
+
+Why each block looks like this:
+
+- `users` — `react-notes` reads the **whole** `users` node when saving a user
+  (`addUserToDB` in `react-notes/src/firebase.ts` does `get(ref(db, "users"))` and then
+  `set(ref(db, "users"), {...prev, [uid]: ...})`), and stores notes under `users/{uid}/notes`.
+  Locking `users/{uid}` to its own UID would break that whole-node read/write, so this example
+  keeps the existing "any signed-in user" access to `users`. (Tightening that would require
+  changing `react-notes` itself — out of scope here.)
+
+  If `react-notes` only ever needs writes to `users/{uid}` with a merge-style update (it does not
+  today), you could replace the `users` block with:
+
+  ```json
+  "users": {
+    ".read": "auth != null",
+    "$uid": {
+      ".write": "auth != null && auth.uid === $uid"
+    }
+  }
+  ```
+
+  Use this **only** if you have updated `react-notes` so `addUserToDB` writes `users/{uid}`
+  directly instead of rewriting the whole `users` node; otherwise saving a profile will fail with
+  permission denied.
+
+- `server-status-data` — kept as open as it is now so whatever already reads/writes it keeps
+  working. If you know it does not need public write, drop `".write": true` here (or scope it);
+  it is unrelated to this app.
+
+- `pokerElo` — only the owner account (by UID) can read or write. Everyone else is denied.
+
+If your existing rules are more elaborate than the open default, do **not** overwrite them with
+the example above: just lift any root-level `.read`/`.write` and replicate it on the existing
+child nodes, keeping those child rules as they were, and add the `pokerElo` block.
+
+After publishing, reload the app (or press **Retry** on the setup screen), sign in, and check in
+the browser console that reads succeed. A quick sanity check that the rest of the database still
+behaves: sign in to `react-notes` with your account and confirm your username/notes load.
+
+> If you would rather not touch the root rules right now, the only fully safe alternative is to
+> use a separate Firebase project (or a separate Realtime Database instance) for the poker tracker.
+> Until the root is closed, treat the `pokerElo` data as public.
+
+### Is there enough space for full match history?
+
+Yes — you do not need to clear or archive history.
+
+- Firebase Spark (free) includes **1 GB** of Realtime Database storage and 10 GB/month download.
+- One match node is roughly **300 bytes** (a date, a timestamp, and an ordered list of 2–9
+  player ids; typical games are well under that, a 9-player game maybe ~400 bytes).
+- 1 GB ÷ 300 bytes ≈ **3 million matches** — decades of weekly games.
+- Even 500 matches is only ~150 KB, which the app downloads once per page load and on each change.
+
+---
+
+## How ratings stay correct
+
+- Only `players` and `matches` are persisted. Ratings, histories and statistics are computed from
+  scratch by `replay()` in `js/elo.js` every time data arrives.
+- Replay order is chronological: `date` ascending, then `createdAt`, then `id` as a stable
+  tie-break. A match added later on the same date therefore goes after existing matches that day.
+- Editing a match's date or finishing order, deleting a match, adding a backdated match, or
+  changing a player's **Starting Elo** all trigger a full replay, so every later match and every
+  statistic is recalculated automatically.
+- A player's starting Elo is the Elo they had before their first match in the replay; changing it
+  after the fact is allowed (the edit form warns that the player's matches will be recalculated).
+- Deleting a player is blocked while any match references them — delete those matches first.
+  Deactivating hides them from new match forms while keeping their history and leaderboard row.
+- Matches referencing a player that no longer exists are skipped by the replay instead of
+  crashing the app.
+
+---
+
+## Tests
+
+```bash
+npm test
+```
+
+Runs the Node built-in test runner against `js/elo.js` (16 tests covering K factors, expected
+score, rounding, ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo
+and defensive handling of corrupted matches).
+
+---
+
+## Project structure
+
+```
+index.html              App shell, favicon, toast container
+styles.css              Theme (light/dark via prefers-color-scheme), layout, responsive rules
+server.js               Local zero-dependency server: static files + /js/config.js from .env
+scripts/build.js        Build script for static hosting: copies app to dist/, generates dist/js/config.js
+netlify.toml            Netlify config: build command, publish dir, no-store for config.js
+js/
+  elo.js                Pure Elo engine: computeMatchDeltas, replay, ratingsBefore, previewMatch
+  app.js                State, rendering, auth gate, forms, live preview, event handling
+  firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
+  demo-backend.js       In-memory backend for ?demo=1
+tests/elo.test.js       Unit tests for the Elo engine
+.env.example            Template for .env
+```
+
+Locally, `/js/config.js` is generated in memory by `server.js` and is never written to disk. The
+build writes the deployable copy to `dist/js/config.js`. Both `dist/` and `/js/config.js` are
+gitignored.
+
+---
+
+## Deploying to Netlify
+
+The app needs no Firebase console changes — Netlify plus environment variables is enough.
+
+1. **GitHub**: create an empty repository (e.g. `custom-poker-elo`), then push this folder to it.
+   `.env` and `dist/` are gitignored and stay local.
+2. **Netlify**: **Add new site → Import an existing project** → pick the GitHub repo. Netlify reads
+   `netlify.toml`, so build command (`npm run build`) and publish directory (`dist`) are already
+   set — just confirm them if the UI asks.
+3. **Environment variables**: before the first deploy (or under **Site configuration → Environment
+   variables**), add the values from your local `.env`:
+
+   | Variable | Value |
+   | --- | --- |
+   | `FIREBASE_API_KEY` | from `.env` |
+   | `FIREBASE_AUTH_DOMAIN` | from `.env` |
+   | `FIREBASE_DATABASE_URL` | from `.env` |
+   | `FIREBASE_PROJECT_ID` | from `.env` |
+   | `FIREBASE_STORAGE_BUCKET` | from `.env` |
+   | `FIREBASE_MESSAGING_SENDER_ID` | from `.env` |
+   | `FIREBASE_APP_ID` | from `.env` |
+
+   `POKER_ELO_DATA_ROOT` is optional (defaults to `pokerElo`). The build fails with a clear message
+   listing any missing required variables.
+4. **Deploy**: Netlify runs `npm run build`, generates `dist/js/config.js` from those variables,
+   and publishes `dist/`. Open the Netlify URL, sign in with your existing account, and the app
+   reads/writes the same `pokerElo` data as localhost. `/?demo=1` also works on the deployed site.
+
+Every push to the connected branch redeploys automatically. The Netlify free tier has no built-in
+password protection; access control comes from Firebase Auth. (Email/password sign-in does not
+require adding the Netlify domain to Firebase's authorized domains — that list is only needed for
+OAuth popup/redirect providers, phone auth, email-link actions and passkeys.)

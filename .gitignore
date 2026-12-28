@@ -1,0 +1,13 @@
+# Local secrets / config
+.env
+.env.local
+js/config.js
+
+# Build output / Netlify
+dist/
+.netlify/
+
+# Dependencies / misc
+node_modules/
+.DS_Store
+*.log

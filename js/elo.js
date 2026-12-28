@@ -1,0 +1,221 @@
+// Pure Elo engine for the poker tracker. No DOM or Firebase dependencies.
+//
+// Core formula is the same as the original elo.js script:
+//   K = { 2:10, 3:12, 4:15, 5:18, 6:20, 7:22, 8:24, 9:25 }[n]
+//   S = (n - 1 - i) / (n - 1)
+//   E = average over opponents of 1 / (1 + 10 ** ((op - me) / 400))
+//   d = Math.round(K * (S - E))
+//
+// Matches are the single source of truth. Current ratings and statistics are
+// always derived by replaying matches in chronological order, so adding,
+// editing or deleting any match (even a backdated one) keeps everything in sync.
+
+export const STARTING_ELO = 1000;
+export const MIN_PLAYERS = 2;
+export const MAX_PLAYERS = 9;
+
+const K_BY_PLAYERS = { 2: 10, 3: 12, 4: 15, 5: 18, 6: 20, 7: 22, 8: 24, 9: 25 };
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function kFactor(playerCount) {
+  const k = K_BY_PLAYERS[playerCount];
+  if (!k) throw new Error(`Player count must be between ${MIN_PLAYERS} and ${MAX_PLAYERS}.`);
+  return k;
+}
+
+export function isValidDate(value) {
+  if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export function normElo(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : STARTING_ELO;
+}
+
+// Returns one row per player in finishing order (index 0 = 1st place).
+export function computeMatchDeltas(ratings, order) {
+  const n = order.length;
+  const K = kFactor(n);
+  return order.map((id, i) => {
+    const before = normElo(ratings[id]);
+    let sum = 0;
+    for (let j = 0; j < n; j++) {
+      if (j === i) continue;
+      const opponent = normElo(ratings[order[j]]);
+      sum += 1 / (1 + 10 ** ((opponent - before) / 400));
+    }
+    const expected = sum / (n - 1);
+    const score = (n - 1 - i) / (n - 1);
+    const delta = Math.round(K * (score - expected));
+    return { id, place: i + 1, before, expected, score, delta, after: before + delta };
+  });
+}
+
+export function validateOrder(order, knownIds = null) {
+  if (!Array.isArray(order) || order.length < MIN_PLAYERS || order.length > MAX_PLAYERS) {
+    return `A match needs between ${MIN_PLAYERS} and ${MAX_PLAYERS} players.`;
+  }
+  if (order.some((id) => typeof id !== 'string' || id === '')) {
+    return 'Pick a player for every place.';
+  }
+  if (new Set(order).size !== order.length) {
+    return 'Each player can only appear once in a match.';
+  }
+  if (knownIds && order.some((id) => !knownIds.has(id))) {
+    return 'One of the selected players no longer exists.';
+  }
+  return null;
+}
+
+function toMatchList(matches) {
+  const list = [];
+  for (const [id, raw] of Object.entries(matches || {})) {
+    if (!raw || typeof raw !== 'object') continue;
+    list.push({
+      id,
+      date: typeof raw.date === 'string' ? raw.date : '',
+      createdAt: Number(raw.createdAt) || 0,
+      order: Array.isArray(raw.order) ? raw.order.filter((x) => typeof x === 'string') : [],
+    });
+  }
+  return list;
+}
+
+// Chronological order: date first, then creation time, then id as a stable tie-break.
+export function compareMatches(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  return String(a.id).localeCompare(String(b.id));
+}
+
+function initialRatings(players) {
+  const ratings = {};
+  for (const [id, p] of Object.entries(players || {})) {
+    ratings[id] = normElo(p?.initialElo);
+  }
+  return ratings;
+}
+
+// Mutates `ratings` and returns participant rows, or null if the match is unusable
+// (e.g. references a player that no longer exists).
+function applyMatch(ratings, match) {
+  const order = match.order.filter((id) => Object.hasOwn(ratings, id));
+  if (order.length !== match.order.length || order.length < MIN_PLAYERS || order.length > MAX_PLAYERS) {
+    return null;
+  }
+  const rows = computeMatchDeltas(ratings, order);
+  for (const row of rows) ratings[row.id] = row.after;
+  return rows;
+}
+
+// Replays every match chronologically and derives ratings, histories and stats.
+export function replay(players = {}, matches = {}) {
+  const initials = initialRatings(players);
+  const ratings = { ...initials };
+  const history = {};
+  for (const id of Object.keys(initials)) history[id] = [];
+
+  const results = [];
+  const sorted = toMatchList(matches).sort(compareMatches);
+  for (const match of sorted) {
+    const rows = applyMatch(ratings, match);
+    if (!rows) continue;
+    for (const row of rows) {
+      history[row.id].push({
+        matchId: match.id,
+        date: match.date,
+        place: row.place,
+        playerCount: rows.length,
+        before: row.before,
+        delta: row.delta,
+        after: row.after,
+      });
+    }
+    results.push({
+      id: match.id,
+      date: match.date,
+      createdAt: match.createdAt,
+      playerCount: rows.length,
+      participants: rows,
+    });
+  }
+
+  const stats = {};
+  for (const id of Object.keys(initials)) {
+    const h = history[id];
+    const played = h.length;
+    const eloSeries = [initials[id], ...h.map((x) => x.after)];
+    const deltas = h.map((x) => x.delta);
+    const last = played ? h[played - 1] : null;
+    const wins = h.filter((x) => x.place === 1).length;
+    stats[id] = {
+      initialElo: initials[id],
+      elo: ratings[id],
+      played,
+      wins,
+      winRate: played ? wins / played : 0,
+      avgPlace: played ? h.reduce((sum, x) => sum + x.place, 0) / played : null,
+      bestPlace: played ? Math.min(...h.map((x) => x.place)) : null,
+      peakElo: Math.max(...eloSeries),
+      lowElo: Math.min(...eloSeries),
+      biggestGain: Math.max(0, ...deltas),
+      biggestLoss: Math.min(0, ...deltas),
+      lastDelta: last ? last.delta : null,
+      lastMatchId: last ? last.matchId : null,
+    };
+  }
+
+  const nameOf = (id) => String(players?.[id]?.name || '');
+  const ranking = Object.keys(initials)
+    .sort(
+      (a, b) =>
+        ratings[b] - ratings[a] ||
+        stats[b].wins - stats[a].wins ||
+        stats[b].played - stats[a].played ||
+        nameOf(a).localeCompare(nameOf(b)) ||
+        a.localeCompare(b),
+    )
+    .map((id, index) => ({ rank: index + 1, id }));
+
+  return { ratings, history, matches: results, stats, ranking };
+}
+
+// Ratings immediately before a match at the given chronological position.
+// - New match: pass { date } — it sorts after existing matches on that date.
+// - Existing match being edited: pass its { date, createdAt, id } (the new date,
+//   original createdAt) so it is excluded and placed correctly among same-day matches.
+export function ratingsBefore(players, matches, position) {
+  const ratings = initialRatings(players);
+  const target = {
+    date: position.date,
+    createdAt: position.createdAt ?? Number.POSITIVE_INFINITY,
+    id: position.id ?? '',
+  };
+  const before = toMatchList(matches)
+    .filter((m) => m.id !== target.id && compareMatches(m, target) < 0)
+    .sort(compareMatches);
+  for (const match of before) applyMatch(ratings, match);
+  return ratings;
+}
+
+// Live preview of a match without saving it. Returns { error } or { rows, laterCount }.
+export function previewMatch(players, matches, date, order, editMatch = null) {
+  if (!isValidDate(date)) return { error: 'Pick a valid date.' };
+  const knownIds = new Set(Object.keys(players || {}));
+  const orderError = validateOrder(order, knownIds);
+  if (orderError) return { error: orderError };
+
+  const target = editMatch
+    ? { date, createdAt: Number(editMatch.createdAt) || 0, id: editMatch.id }
+    : { date, createdAt: Number.POSITIVE_INFINITY, id: '' };
+
+  const ratings = ratingsBefore(players, matches, target);
+  const rows = computeMatchDeltas(ratings, order);
+  const laterCount = toMatchList(matches).filter(
+    (m) => m.id !== (editMatch ? editMatch.id : null) && compareMatches(m, target) > 0,
+  ).length;
+  return { rows, laterCount };
+}
