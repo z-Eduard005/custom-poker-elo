@@ -2,6 +2,13 @@
   command = "npm run build"
   publish = "dist"
 
+# Firebase web config values are public by design (they are sent to every browser).
+# Netlify's secrets scan flags them as leaks when they appear in the generated
+# dist/js/config.js, so omit only these public config variables from the scan.
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "FIREBASE_API_KEY,FIREBASE_AUTH_DOMAIN,FIREBASE_DATABASE_URL,FIREBASE_PROJECT_ID,FIREBASE_STORAGE_BUCKET,FIREBASE_MESSAGING_SENDER_ID,FIREBASE_APP_ID,POKER_ELO_DATA_ROOT,PORT"
+  SECRETS_SCAN_OMIT_PATHS = "dist/js/config.js"
+
 [[headers]]
   for = "/js/config.js"
   [headers.values]

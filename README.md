@@ -305,6 +305,11 @@ The app needs no Firebase console changes — Netlify plus environment variables
    and publishes `dist/`. Open the Netlify URL, sign in with your existing account, and the app
    reads/writes the same `pokerElo` data as localhost. `/?demo=1` also works on the deployed site.
 
+`netlify.toml` also tells Netlify's secrets scanner to ignore the public `FIREBASE_*` config
+variables and the generated `dist/js/config.js` (`SECRETS_SCAN_OMIT_KEYS` /
+`SECRETS_SCAN_OMIT_PATHS`), because those values are meant to be in the browser and would
+otherwise fail the build when the env vars are marked as secrets.
+
 Every push to the connected branch redeploys automatically. The Netlify free tier has no built-in
 password protection; access control comes from Firebase Auth. (Email/password sign-in does not
 require adding the Netlify domain to Firebase's authorized domains — that list is only needed for
