@@ -5,6 +5,7 @@ import {
   computeMatchDeltas,
   isValidDate,
   kFactor,
+  largestRemainderRound,
   previewMatch,
   ratingsBefore,
   replay,
@@ -42,6 +43,97 @@ test('expected score: favourite gains less for winning, underdog gains more', ()
 test('three equal players: +6, 0, -6', () => {
   const rows = computeMatchDeltas({ a: 1000, b: 1000, c: 1000 }, ['a', 'b', 'c']);
   assert.deepEqual(rows.map((r) => r.delta), [6, 0, -6]);
+});
+
+test('largest remainder rounding produces integers summing to exactly 0', () => {
+  // [2.4, 2.4, -4.8]: floors [2, 2, -5] sum to -1; the 0.4/0.4 tie goes to the
+  // better finisher (index 0) -> [3, 2, -5]. Independent rounding gave [2, 2, -5] (-1).
+  const tied = largestRemainderRound([2.4, 2.4, -4.8]);
+  assert.deepEqual(tied, [3, 2, -5]);
+  assert.equal(tied.reduce((sum, value) => sum + value, 0), 0);
+
+  // Remaining points go to the largest fractional remainders.
+  assert.deepEqual(largestRemainderRound([0.6, -0.2, -0.4]), [1, 0, -1]);
+  // Already-integer changes stay untouched.
+  assert.deepEqual(largestRemainderRound([5, 0, -5]), [5, 0, -5]);
+  // Negative remainders: floor(-0.2) = -1 with remainder 0.8, the largest here.
+  assert.deepEqual(largestRemainderRound([-4.6, 2.2, 2.4]), [-4, 2, 2]);
+  // Two players: matches ordinary rounding, ties going to 1st place.
+  assert.deepEqual(largestRemainderRound([7.5975, -7.5975]), [8, -8]);
+});
+
+test('zero-sum Elo: case where independent rounding would create a point', () => {
+  // a=800, b=800, c=1000 in finishing order [a, b, c], K = 12.
+  // Exact changes: [+7.5585, +1.5585, -9.1170], sum 0.
+  // Math.round() independently -> [8, 2, -9], sum +1 (creates a point).
+  // Largest remainder: floors [7, 1, -10] (sum -2); remaining 2 goes to c
+  // (0.883) and, among the tied 0.558 remainders, to the better finisher a.
+  const rows = computeMatchDeltas({ a: 800, b: 800, c: 1000 }, ['a', 'b', 'c']);
+  assert.deepEqual(rows.map((r) => r.delta), [8, 1, -9]);
+  assert.equal(rows.reduce((sum, row) => sum + row.delta, 0), 0);
+  assert.deepEqual(rows.map((r) => r.after), [808, 801, 991]);
+  // No Elo points created or destroyed.
+  assert.equal(rows.reduce((sum, row) => sum + row.after, 0), 800 + 800 + 1000);
+});
+
+test('every tournament is strictly zero-sum for 2-9 players (randomised)', () => {
+  let seed = 0x9e3779b9;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  for (let n = 2; n <= 9; n++) {
+    const K = kFactor(n);
+    for (let round = 0; round < 200; round++) {
+      const order = Array.from({ length: n }, (_, i) => `p${i}`);
+      const ratings = Object.fromEntries(order.map((id) => [id, 700 + Math.floor(rand() * 700)]));
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      const rows = computeMatchDeltas(ratings, order);
+      const beforeSum = order.reduce((sum, id) => sum + ratings[id], 0);
+      assert.equal(rows.reduce((sum, row) => sum + row.delta, 0), 0, `n=${n} round=${round}`);
+      assert.equal(rows.reduce((sum, row) => sum + row.after, 0), beforeSum);
+      for (const row of rows) {
+        assert.ok(Number.isInteger(row.delta));
+        assert.ok(Number.isInteger(row.after));
+        // Every rounded change is either floor or ceil of the exact change.
+        const exact = K * (row.score - row.expected);
+        const floor = Math.floor(exact);
+        assert.ok(row.delta === floor || row.delta === floor + 1, `delta ${row.delta} vs ${exact}`);
+      }
+    }
+  }
+});
+
+test('replay conserves total Elo after every match', () => {
+  const ps = {
+    a: { name: 'A', initialElo: 800 },
+    b: { name: 'B', initialElo: 800 },
+    c: { name: 'C', initialElo: 1000 },
+    d: { name: 'D', initialElo: 1234 },
+  };
+  const matches = {
+    m1: { date: '2026-01-01', order: ['c', 'a', 'b'], createdAt: 1 },
+    // Backdated match inserted before m1: everything must still balance.
+    m0: { date: '2025-12-31', order: ['a', 'b', 'c', 'd'], createdAt: 0 },
+    m2: { date: '2026-01-02', order: ['d', 'a', 'b', 'c'], createdAt: 2 },
+  };
+  const result = replay(ps, matches);
+  for (const match of result.matches) {
+    assert.equal(match.participants.reduce((sum, row) => sum + row.delta, 0), 0);
+    assert.equal(
+      match.participants.reduce((sum, row) => sum + row.after, 0),
+      match.participants.reduce((sum, row) => sum + row.before, 0),
+    );
+  }
+  const ratings = Object.values(result.ratings);
+  assert.equal(ratings.reduce((sum, value) => sum + value, 0), 800 + 800 + 1000 + 1234);
+  assert.ok(ratings.every(Number.isInteger));
 });
 
 test('date validation rejects impossible dates', () => {
@@ -113,7 +205,7 @@ test('backdated match insertion recalculates later matches', () => {
     m0: { date: '2026-01-01', order: ['a', 'b'], createdAt: 5 },
     m1: { date: '2026-02-01', order: ['a', 'b'], createdAt: 10 },
   });
-  // Jan: 1005/995. Feb: E_a = 1/(1+10^(-10/400)) = 0.51439 -> round(10*(1-0.51439)) = 5.
+  // Jan: 1005/995. Feb: E_a = 1/(1+10^(-10/400)) = 0.51439 -> x = 10*(1-0.51439) = 4.856 -> delta 5.
   assert.deepEqual(withEarlier.ratings, { a: 1010, b: 990 });
   assert.deepEqual(withEarlier.matches.find((m) => m.id === 'm1').participants.map((r) => r.before), [1005, 995]);
 

@@ -7,14 +7,22 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
 
-The Elo formula is the original one:
+The Elo formula is the original one, with zero-sum Largest Remainder rounding:
 
 ```
 K = { 2: 10, 3: 12, 4: 15, 5: 18, 6: 20, 7: 22, 8: 24, 9: 25 }[playerCount]
 S = (n - 1 - i) / (n - 1)                 // i = finishing index, 0 = 1st place
 E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / 400))
-delta = Math.round(K * (S - E))
+x = K * (S - E)                           // exact, unrounded change
+delta = Largest Remainder rounding of x
 ```
+
+Changes are never rounded independently (`Math.round`). Each exact change is floored, then the
+points still missing to reach a zero sum are handed out (+1 each) to the players with the largest
+fractional remainders; ties in the fractional remainder go to the better finisher. The integer
+deltas therefore sum to exactly `0` after every tournament: no Elo points are created or destroyed,
+total Elo is conserved, and every rating stays a whole number. All players' new ratings are
+calculated from the same pre-match ratings before any of them are applied.
 
 Matches are the single source of truth: only players and matches are stored, and ratings/stats are
 derived by replaying matches in chronological order (`date`, then creation time, then id).
@@ -248,9 +256,9 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` (16 tests covering K factors, expected
-score, rounding, ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo
-and defensive handling of corrupted matches).
+Runs the Node built-in test runner against `js/elo.js` (20 tests covering K factors, expected
+score, Largest Remainder / zero-sum rounding across 2–9 players, ordering/tie-breaks, backdated
+insertion, edits, validation, custom starting Elo and defensive handling of corrupted matches).
 
 ---
 
@@ -263,7 +271,7 @@ server.js               Local zero-dependency server: static files + /js/config.
 scripts/build.js        Build script for static hosting: copies app to dist/, generates dist/js/config.js
 netlify.toml            Netlify config: build command, publish dir, no-store for config.js
 js/
-  elo.js                Pure Elo engine: computeMatchDeltas, replay, ratingsBefore, previewMatch
+  elo.js                Pure Elo engine: computeMatchDeltas, largestRemainderRound, replay, ratingsBefore, previewMatch
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1

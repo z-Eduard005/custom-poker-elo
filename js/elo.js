@@ -4,7 +4,14 @@
 //   K = { 2:10, 3:12, 4:15, 5:18, 6:20, 7:22, 8:24, 9:25 }[n]
 //   S = (n - 1 - i) / (n - 1)
 //   E = average over opponents of 1 / (1 + 10 ** ((op - me) / 400))
-//   d = Math.round(K * (S - E))
+//   x = K * (S - E)                         // exact, unrounded change
+//   d = Largest Remainder rounding of x     // integer changes summing to exactly 0
+//
+// Largest Remainder rounding: floor every exact change, then hand out the
+// remaining points needed to reach a zero sum to the largest fractional
+// remainders. Because the exact changes sum to zero (total score = total
+// expected score), every tournament is strictly zero-sum: no Elo points are
+// ever created or destroyed.
 //
 // Matches are the single source of truth. Current ratings and statistics are
 // always derived by replaying matches in chronological order, so adding,
@@ -35,11 +42,41 @@ export function normElo(value) {
   return Number.isFinite(n) ? n : STARTING_ELO;
 }
 
+// Largest Remainder (Hamilton) rounding for zero-sum Elo changes.
+//
+// `values` are the exact, unrounded changes K * (S - E), which sum to zero.
+// Floors them all, then distributes the remaining points needed to bring the
+// sum back to zero (+1 each) to the players with the largest fractional
+// remainders. Ties in the fractional remainder go to the better finisher
+// (earlier index), so the result is deterministic. The returned integers
+// always sum to exactly 0.
+export function largestRemainderRound(values) {
+  if (!values.length) return [];
+  const floors = values.map((value) => Math.floor(value));
+  // Scale fractions to integers so floating-point noise cannot break a true tie
+  // (two equal remainders must fall back to finishing order, not to 1e-16).
+  const fractions = values.map((value, index) => ({
+    index,
+    fraction: Math.round((value - floors[index]) * 1e9),
+  }));
+  const deltas = [...floors];
+  const remaining = -floors.reduce((sum, value) => sum + value, 0);
+  if (remaining > 0) {
+    fractions.sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+    for (let k = 0; k < remaining; k++) {
+      deltas[fractions[k % fractions.length].index] += 1;
+    }
+  }
+  return deltas;
+}
+
 // Returns one row per player in finishing order (index 0 = 1st place).
 export function computeMatchDeltas(ratings, order) {
   const n = order.length;
   const K = kFactor(n);
-  return order.map((id, i) => {
+
+  // 1. Compute every player's exact change from the same pre-match ratings.
+  const exact = order.map((id, i) => {
     const before = normElo(ratings[id]);
     let sum = 0;
     for (let j = 0; j < n; j++) {
@@ -49,8 +86,16 @@ export function computeMatchDeltas(ratings, order) {
     }
     const expected = sum / (n - 1);
     const score = (n - 1 - i) / (n - 1);
-    const delta = Math.round(K * (score - expected));
-    return { id, place: i + 1, before, expected, score, delta, after: before + delta };
+    return { id, place: i + 1, before, expected, score, exact: K * (score - expected) };
+  });
+
+  // 2. Round all changes together (Largest Remainder) so they sum to exactly 0.
+  const deltas = largestRemainderRound(exact.map((row) => row.exact));
+
+  // 3. Build all rows before anything is applied to any player.
+  return exact.map(({ exact: _exact, ...row }, index) => {
+    const delta = deltas[index];
+    return { ...row, delta, after: row.before + delta };
   });
 }
 
@@ -106,6 +151,8 @@ function applyMatch(ratings, match) {
   if (order.length !== match.order.length || order.length < MIN_PLAYERS || order.length > MAX_PLAYERS) {
     return null;
   }
+  // Atomic apply: computeMatchDeltas() reads the pre-match ratings to calculate
+  // every player's new rating first; only then are they written in one pass.
   const rows = computeMatchDeltas(ratings, order);
   for (const row of rows) ratings[row.id] = row.after;
   return rows;
