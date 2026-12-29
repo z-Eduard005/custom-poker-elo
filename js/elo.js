@@ -13,6 +13,14 @@
 // expected score), every tournament is strictly zero-sum: no Elo points are
 // ever created or destroyed.
 //
+// Provisional players & calibration:
+// A player is provisional until they have completed PROVISIONAL_GAMES matches.
+// Whenever a match includes any provisional player (judged by games played
+// before that match in the chronological replay), the whole match uses
+// CALIBRATION_MULTIPLIER times the normal K for every participant. Since all
+// participants share the same scaled K, exact changes still sum to zero and
+// the Largest Remainder rounding below stays strictly zero-sum.
+//
 // Matches are the single source of truth. Current ratings and statistics are
 // always derived by replaying matches in chronological order, so adding,
 // editing or deleting any match (even a backdated one) keeps everything in sync.
@@ -20,6 +28,8 @@
 export const STARTING_ELO = 1000;
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 9;
+export const PROVISIONAL_GAMES = 3;
+export const CALIBRATION_MULTIPLIER = 2;
 
 const K_BY_PLAYERS = { 2: 10, 3: 12, 4: 15, 5: 18, 6: 20, 7: 22, 8: 24, 9: 25 };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -71,9 +81,16 @@ export function largestRemainderRound(values) {
 }
 
 // Returns one row per player in finishing order (index 0 = 1st place).
-export function computeMatchDeltas(ratings, order) {
+// `gamesPlayed` is an optional map of prior completed games per player. When
+// provided, any participant with fewer than PROVISIONAL_GAMES games turns on
+// calibration: the whole match uses K * CALIBRATION_MULTIPLIER for everyone.
+// Omitting the map keeps the plain (non-calibrated) K.
+export function computeMatchDeltas(ratings, order, gamesPlayed = null) {
   const n = order.length;
-  const K = kFactor(n);
+  const baseK = kFactor(n);
+  const calibration =
+    Boolean(gamesPlayed) && order.some((id) => Number(gamesPlayed[id] || 0) < PROVISIONAL_GAMES);
+  const K = baseK * (calibration ? CALIBRATION_MULTIPLIER : 1);
 
   // 1. Compute every player's exact change from the same pre-match ratings.
   const exact = order.map((id, i) => {
@@ -86,7 +103,7 @@ export function computeMatchDeltas(ratings, order) {
     }
     const expected = sum / (n - 1);
     const score = (n - 1 - i) / (n - 1);
-    return { id, place: i + 1, before, expected, score, exact: K * (score - expected) };
+    return { id, place: i + 1, before, expected, score, k: K, exact: K * (score - expected) };
   });
 
   // 2. Round all changes together (Largest Remainder) so they sum to exactly 0.
@@ -144,17 +161,21 @@ function initialRatings(players) {
   return ratings;
 }
 
-// Mutates `ratings` and returns participant rows, or null if the match is unusable
-// (e.g. references a player that no longer exists).
-function applyMatch(ratings, match) {
+// Mutates `ratings` and `gamesPlayed` and returns participant rows, or null if
+// the match is unusable (e.g. references a player that no longer exists).
+function applyMatch(ratings, gamesPlayed, match) {
   const order = match.order.filter((id) => Object.hasOwn(ratings, id));
   if (order.length !== match.order.length || order.length < MIN_PLAYERS || order.length > MAX_PLAYERS) {
     return null;
   }
-  // Atomic apply: computeMatchDeltas() reads the pre-match ratings to calculate
-  // every player's new rating first; only then are they written in one pass.
-  const rows = computeMatchDeltas(ratings, order);
-  for (const row of rows) ratings[row.id] = row.after;
+  // Atomic apply: computeMatchDeltas() reads the pre-match ratings and game
+  // counts to calculate every player's new rating first; only then are ratings
+  // and completed-game counts written in one pass.
+  const rows = computeMatchDeltas(ratings, order, gamesPlayed);
+  for (const row of rows) {
+    ratings[row.id] = row.after;
+    gamesPlayed[row.id] = (gamesPlayed[row.id] || 0) + 1;
+  }
   return rows;
 }
 
@@ -162,13 +183,17 @@ function applyMatch(ratings, match) {
 export function replay(players = {}, matches = {}) {
   const initials = initialRatings(players);
   const ratings = { ...initials };
+  const gamesPlayed = {};
   const history = {};
-  for (const id of Object.keys(initials)) history[id] = [];
+  for (const id of Object.keys(initials)) {
+    gamesPlayed[id] = 0;
+    history[id] = [];
+  }
 
   const results = [];
   const sorted = toMatchList(matches).sort(compareMatches);
   for (const match of sorted) {
-    const rows = applyMatch(ratings, match);
+    const rows = applyMatch(ratings, gamesPlayed, match);
     if (!rows) continue;
     for (const row of rows) {
       history[row.id].push({
@@ -176,16 +201,21 @@ export function replay(players = {}, matches = {}) {
         date: match.date,
         place: row.place,
         playerCount: rows.length,
+        k: row.k,
         before: row.before,
         delta: row.delta,
         after: row.after,
       });
     }
+    const baseK = kFactor(rows.length);
     results.push({
       id: match.id,
       date: match.date,
       createdAt: match.createdAt,
       playerCount: rows.length,
+      k: rows[0].k,
+      baseK,
+      calibration: rows[0].k > baseK,
       participants: rows,
     });
   }
@@ -202,6 +232,7 @@ export function replay(players = {}, matches = {}) {
       initialElo: initials[id],
       elo: ratings[id],
       played,
+      provisional: played < PROVISIONAL_GAMES,
       wins,
       winRate: played ? wins / played : 0,
       avgPlace: played ? h.reduce((sum, x) => sum + x.place, 0) / played : null,
@@ -230,12 +261,15 @@ export function replay(players = {}, matches = {}) {
   return { ratings, history, matches: results, stats, ranking };
 }
 
-// Ratings immediately before a match at the given chronological position.
+// Ratings and completed-game counts immediately before a match at the given
+// chronological position.
 // - New match: pass { date } — it sorts after existing matches on that date.
 // - Existing match being edited: pass its { date, createdAt, id } (the new date,
 //   original createdAt) so it is excluded and placed correctly among same-day matches.
-export function ratingsBefore(players, matches, position) {
+function stateBefore(players, matches, position) {
   const ratings = initialRatings(players);
+  const gamesPlayed = {};
+  for (const id of Object.keys(ratings)) gamesPlayed[id] = 0;
   const target = {
     date: position.date,
     createdAt: position.createdAt ?? Number.POSITIVE_INFINITY,
@@ -244,11 +278,16 @@ export function ratingsBefore(players, matches, position) {
   const before = toMatchList(matches)
     .filter((m) => m.id !== target.id && compareMatches(m, target) < 0)
     .sort(compareMatches);
-  for (const match of before) applyMatch(ratings, match);
-  return ratings;
+  for (const match of before) applyMatch(ratings, gamesPlayed, match);
+  return { ratings, gamesPlayed };
 }
 
-// Live preview of a match without saving it. Returns { error } or { rows, laterCount }.
+export function ratingsBefore(players, matches, position) {
+  return stateBefore(players, matches, position).ratings;
+}
+
+// Live preview of a match without saving it. Returns { error } or
+// { rows, laterCount, k, baseK, calibration }.
 export function previewMatch(players, matches, date, order, editMatch = null) {
   if (!isValidDate(date)) return { error: 'Pick a valid date.' };
   const knownIds = new Set(Object.keys(players || {}));
@@ -259,10 +298,12 @@ export function previewMatch(players, matches, date, order, editMatch = null) {
     ? { date, createdAt: Number(editMatch.createdAt) || 0, id: editMatch.id }
     : { date, createdAt: Number.POSITIVE_INFINITY, id: '' };
 
-  const ratings = ratingsBefore(players, matches, target);
-  const rows = computeMatchDeltas(ratings, order);
+  const { ratings, gamesPlayed } = stateBefore(players, matches, target);
+  const rows = computeMatchDeltas(ratings, order, gamesPlayed);
+  const baseK = kFactor(order.length);
+  const k = rows[0]?.k ?? baseK;
   const laterCount = toMatchList(matches).filter(
     (m) => m.id !== (editMatch ? editMatch.id : null) && compareMatches(m, target) > 0,
   ).length;
-  return { rows, laterCount };
+  return { rows, laterCount, k, baseK, calibration: k > baseK };
 }

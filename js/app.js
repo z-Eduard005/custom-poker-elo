@@ -1,9 +1,10 @@
 import {
+  CALIBRATION_MULTIPLIER,
   MAX_PLAYERS,
   MIN_PLAYERS,
+  PROVISIONAL_GAMES,
   STARTING_ELO,
   isValidDate,
-  kFactor,
   previewMatch,
   replay,
 } from './elo.js';
@@ -447,12 +448,14 @@ function updateMatchPreview() {
   }
   if (saveBtn) saveBtn.disabled = false;
 
-  const k = kFactor(formState.order.length);
   const n = formState.order.length;
+  const kLabel = result.calibration
+    ? `K = ${result.k} (×${CALIBRATION_MULTIPLIER} calibration) for ${n} players`
+    : `K = ${result.k} for ${n} players`;
   previewEl.innerHTML = `
     <div class="preview-head">
       <span class="preview-title">Projected result</span>
-      <span class="hint">K = ${k} for ${n} players</span>
+      <span class="hint">${kLabel}</span>
     </div>
     <div class="table-wrap">
       <table class="preview-table">
@@ -480,6 +483,11 @@ function updateMatchPreview() {
         </tbody>
       </table>
     </div>
+    ${
+      result.calibration
+        ? `<p class="hint preview-note">Calibration: at least one player has fewer than ${PROVISIONAL_GAMES} completed games, so K is doubled (×${CALIBRATION_MULTIPLIER}) for everyone in this match.</p>`
+        : ''
+    }
     ${
       result.laterCount
         ? `<p class="hint preview-note">This match is dated before ${result.laterCount} existing match${
@@ -717,11 +725,36 @@ function renderLoading() {
 }
 
 // Players shown in the UI: everyone active, plus inactive players who still have
-// matches in the history. Ranks are renumbered so hidden players leave no gaps.
+// matches in the history.
+function visiblePlayers() {
+  return state.computed.ranking.filter(
+    ({ id }) => state.computed.stats[id].played > 0 || state.data.players[id]?.active !== false,
+  );
+}
+
+// Official leaderboard: only players with at least PROVISIONAL_GAMES games.
+// Ranks are renumbered among ranked players so provisional players leave no gaps.
 function visibleRanking() {
-  return state.computed.ranking
-    .filter(({ id }) => state.computed.stats[id].played > 0 || state.data.players[id]?.active !== false)
+  return visiblePlayers()
+    .filter(({ id }) => state.computed.stats[id].played >= PROVISIONAL_GAMES)
     .map(({ id }, index) => ({ id, rank: index + 1 }));
+}
+
+// Provisional players: fewer than PROVISIONAL_GAMES completed games. Ordered by
+// games played (closest to finishing calibration first), then Elo, then name.
+function provisionalPlayers() {
+  return visiblePlayers()
+    .filter(({ id }) => state.computed.stats[id].played < PROVISIONAL_GAMES)
+    .sort((a, b) => {
+      const sa = state.computed.stats[a.id];
+      const sb = state.computed.stats[b.id];
+      return (
+        sb.played - sa.played ||
+        sb.elo - sa.elo ||
+        String(state.data.players[a.id]?.name || '').localeCompare(String(state.data.players[b.id]?.name || '')) ||
+        a.id.localeCompare(b.id)
+      );
+    });
 }
 
 function statBox(label, value, cls = '') {
@@ -732,7 +765,10 @@ function renderPlayerDetail(id) {
   const player = state.data.players[id];
   if (!player) return '';
   const stats = state.computed.stats[id];
-  const rankEntry = visibleRanking().find((r) => r.id === id);
+  const rankEntry = stats.provisional ? null : visibleRanking().find((r) => r.id === id);
+  const statusLabel = rankEntry
+    ? `Rank #${rankEntry.rank} · `
+    : `Provisional · ${stats.played} of ${PROVISIONAL_GAMES} games · `;
   const history = state.computed.history[id] || [];
   const series = [stats.initialElo, ...history.map((h) => h.after)];
   const recent = [...history].reverse();
@@ -740,7 +776,7 @@ function renderPlayerDetail(id) {
     <div class="card-head">
       <div>
         <h2>${esc(player.name)}</h2>
-        <p class="muted small">${rankEntry ? `Rank #${rankEntry.rank} · ` : ''}${stats.elo} Elo${player.active === false ? ' · inactive' : ''}</p>
+        <p class="muted small">${statusLabel}${stats.elo} Elo${player.active === false ? ' · inactive' : ''}</p>
       </div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="close-player">Close</button>
     </div>
@@ -798,7 +834,11 @@ function renderHistory() {
         .map(
           (match) => `<li class="match-item">
             <div class="match-head">
-              <div><strong>${formatDate(match.date)}</strong><span class="muted small"> · ${match.playerCount} players</span></div>
+              <div><strong>${formatDate(match.date)}</strong><span class="muted small"> · ${match.playerCount} players</span>${
+                match.calibration
+                  ? ` <span class="tag tag-accent" title="Calibration: K was ×${CALIBRATION_MULTIPLIER} because a provisional player took part">K ×${CALIBRATION_MULTIPLIER}</span>`
+                  : ''
+              }</div>
               <div class="match-actions">
                 <button type="button" class="btn btn-secondary btn-sm" data-action="edit-match" data-id="${esc(match.id)}">Edit</button>
                 <button type="button" class="btn btn-danger btn-sm" data-action="delete-match" data-id="${esc(match.id)}">Delete</button>
@@ -841,10 +881,12 @@ function renderStats() {
   }
 
   const ranking = visibleRanking();
+  const provisional = provisionalPlayers();
   const top = ranking[0];
   const matchCount = state.computed.matches.length;
   const lastMatch = matchCount ? state.computed.matches[matchCount - 1] : null;
-  const selectedId = state.selectedPlayerId && ranking.some((r) => r.id === state.selectedPlayerId) ? state.selectedPlayerId : null;
+  const visibleIds = new Set(visiblePlayers().map((p) => p.id));
+  const selectedId = state.selectedPlayerId && visibleIds.has(state.selectedPlayerId) ? state.selectedPlayerId : null;
 
   return `<section class="summary-grid">
       <div class="card stat-card">
@@ -859,8 +901,8 @@ function renderStats() {
       </div>
       <div class="card stat-card">
         <span class="stat-label">Players</span>
-        <strong class="stat-value">${ranking.length}</strong>
-        <span class="stat-sub">${activePlayerCount()} active</span>
+        <strong class="stat-value">${visibleIds.size}</strong>
+        <span class="stat-sub">${activePlayerCount()} active${provisional.length ? ` · ${provisional.length} provisional` : ''}</span>
       </div>
     </section>
 
@@ -869,7 +911,9 @@ function renderStats() {
         <h2>Leaderboard</h2>
         <a class="btn btn-secondary btn-sm" href="#add">+ Add match</a>
       </div>
-      <div class="table-wrap">
+      ${
+        ranking.length
+          ? `<div class="table-wrap">
         <table class="data-table leaderboard">
           <thead>
             <tr>
@@ -903,9 +947,50 @@ function renderStats() {
               .join('')}
           </tbody>
         </table>
-      </div>
+      </div>`
+          : `<p class="muted">No ranked players yet. A player becomes ranked after ${PROVISIONAL_GAMES} completed games.</p>`
+      }
       <p class="hint table-hint">Select a player to see their Elo history and match log.</p>
     </section>
+
+    ${
+      provisional.length
+        ? `<section class="card">
+      <div class="card-head">
+        <h2>Provisional players</h2>
+        <span class="muted small">${provisional.length} · fewer than ${PROVISIONAL_GAMES} games</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table leaderboard provisional-table">
+          <thead>
+            <tr>
+              <th>Player</th>
+              <th class="num">Elo</th>
+              <th class="num">Games</th>
+              <th class="num">Last</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${provisional
+              .map(({ id }) => {
+                const s = stats[id];
+                const p = players[id];
+                const selected = selectedId === id;
+                return `<tr class="clickable${selected ? ' selected' : ''}" data-action="select-player" data-id="${esc(id)}">
+                  <td class="player-cell"><button type="button" class="player-link" data-action="select-player" data-id="${esc(id)}" aria-expanded="${selected}" aria-controls="player-detail">${esc(p.name)}</button>${p.active === false ? ' <span class="tag">inactive</span>' : ''} <span class="tag tag-accent">provisional</span></td>
+                  <td class="num"><strong>${s.elo}</strong></td>
+                  <td class="num">${s.played} of ${PROVISIONAL_GAMES}</td>
+                  <td class="num ${s.lastDelta === null ? '' : deltaClass(s.lastDelta)}">${s.lastDelta === null ? '—' : signed(s.lastDelta)}</td>
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint table-hint">Provisional players are unranked until ${PROVISIONAL_GAMES} completed games. While any provisional player is in a match, that match uses ×${CALIBRATION_MULTIPLIER} K for everyone.</p>
+    </section>`
+        : ''
+    }
 
     ${selectedId ? renderPlayerDetail(selectedId) : ''}
     ${renderHistory()}`;

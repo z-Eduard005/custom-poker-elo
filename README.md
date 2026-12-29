@@ -27,6 +27,23 @@ calculated from the same pre-match ratings before any of them are applied.
 Matches are the single source of truth: only players and matches are stored, and ratings/stats are
 derived by replaying matches in chronological order (`date`, then creation time, then id).
 
+### Provisional players and calibration K
+
+- A player is **provisional** until they have completed `PROVISIONAL_GAMES = 3` matches. Provisional
+  players are shown separately (no official rank, `X of 3` games) and are excluded from the Leader
+  card until they qualify. A player with 0 games is provisional too.
+- If a match includes **any** provisional player (based on the number of games each participant had
+  *before* that match in the chronological replay), the whole match uses
+  `K = baseK × CALIBRATION_MULTIPLIER` (`CALIBRATION_MULTIPLIER = 2`) for **all** participants.
+  No provisional player in the match means the normal K.
+- Only K is scaled: `S`, expected score `E` and the K table are unchanged. Because every participant
+  in that match shares the same scaled K, the exact changes still sum to zero and Largest Remainder
+  rounding still produces integer deltas summing to exactly `0`.
+- Both values live at the top of `js/elo.js`. Because this is evaluated during replay, adding,
+  editing or deleting matches (including backdated ones) recalculates which matches were
+  calibrated. The match history marks calibrated matches with a `K ×2` badge and the add-match
+  preview shows the effective K.
+
 ---
 
 ## Quick start
@@ -52,7 +69,9 @@ with the static files and a generated `dist/js/config.js`; see [Deploying to Net
 ### Demo mode
 
 `/?demo=1` runs the same UI against an in-memory backend seeded with five players and four
-matches. Nothing is saved and Firebase is never contacted, so it is a safe way to try the UI.
+matches. In the demo, matches 1–3 use calibration K (players still had fewer than 3 games), match 4
+uses normal K, Dave (2 games) and Eve (0 games) remain provisional, and Alice/Bob/Carol are ranked.
+Nothing is saved and Firebase is never contacted, so it is a safe way to try the UI.
 
 ---
 
@@ -241,6 +260,9 @@ Yes — you do not need to clear or archive history.
 - Editing a match's date or finishing order, deleting a match, adding a backdated match, or
   changing a player's **Starting Elo** all trigger a full replay, so every later match and every
   statistic is recalculated automatically.
+- Provisional status and calibration K are also derived during replay from the order of matches,
+  so backdated inserts, edits and deletes automatically update who was provisional and which
+  matches used vs. `×2` K.
 - A player's starting Elo is the Elo they had before their first match in the replay; changing it
   after the fact is allowed (the edit form warns that the player's matches will be recalculated).
 - Deleting a player is blocked while any match references them — delete those matches first.
@@ -256,8 +278,9 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` (20 tests covering K factors, expected
-score, Largest Remainder / zero-sum rounding across 2–9 players, ordering/tie-breaks, backdated
+Runs the Node built-in test runner against `js/elo.js` (26 tests covering K factors, expected
+score, Largest Remainder / zero-sum rounding across 2–9 players, provisional status, calibration
+K (including zero-sum with calibration and backdated flips), ordering/tie-breaks, backdated
 insertion, edits, validation, custom starting Elo and defensive handling of corrupted matches).
 
 ---
@@ -271,7 +294,7 @@ server.js               Local zero-dependency server: static files + /js/config.
 scripts/build.js        Build script for static hosting: copies app to dist/, generates dist/js/config.js
 netlify.toml            Netlify config: build command, publish dir, no-store for config.js
 js/
-  elo.js                Pure Elo engine: computeMatchDeltas, largestRemainderRound, replay, ratingsBefore, previewMatch
+  elo.js                Pure Elo engine: computeMatchDeltas, largestRemainderRound, replay, ratingsBefore, previewMatch, provisional/calibration constants
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1
