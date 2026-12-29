@@ -583,6 +583,7 @@ function sparkline(values) {
   const last = values.length - 1;
   const segmentDir = (from, to) => (to > from ? 'up' : to < from ? 'down' : 'flat');
   let areas = '';
+  let guides = '';
   let segments = '';
   for (let i = 1; i < values.length; i++) {
     const dir = segmentDir(values[i - 1], values[i]);
@@ -591,6 +592,7 @@ function sparkline(values) {
     const x1 = x(i).toFixed(1);
     const y1 = y(values[i]).toFixed(1);
     areas += `<polygon points="${x0},${H} ${x0},${y0} ${x1},${y1} ${x1},${H}" fill="url(#spark-fill-${dir})" />`;
+    guides += `<line class="spark-guide spark-${dir}" x1="${x1}" y1="${y1}" x2="${x1}" y2="${H}" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 5" stroke-linecap="round" />`;
     segments += `<line class="spark-segment spark-${dir}" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />`;
   }
   const lastDir = values.length > 1 ? segmentDir(values[last - 1], values[last]) : 'flat';
@@ -600,7 +602,7 @@ function sparkline(values) {
       <linearGradient id="spark-fill-down" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0%" stop-color="var(--neg)" stop-opacity="0.26"/><stop offset="100%" stop-color="var(--neg)" stop-opacity="0"/></linearGradient>
       <linearGradient id="spark-fill-flat" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0%" stop-color="var(--muted)" stop-opacity="0.18"/><stop offset="100%" stop-color="var(--muted)" stop-opacity="0"/></linearGradient>
     </defs>
-    ${areas}${segments}
+    ${areas}${guides}${segments}
     <circle class="spark-dot spark-${lastDir}" cx="${x(last).toFixed(1)}" cy="${y(values[last]).toFixed(1)}" r="5" fill="currentColor" stroke="var(--surface)" stroke-width="2.5" />
   </svg>`;
 }
