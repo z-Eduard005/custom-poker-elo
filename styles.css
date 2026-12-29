@@ -704,12 +704,18 @@ code {
   height: auto;
   color: var(--accent);
   margin: 2px 0 14px;
-  border-radius: 10px;
 }
 
-.sparkline.slope-down {
+.sparkline .spark-up {
+  color: var(--pos);
+}
+
+.sparkline .spark-down {
   color: var(--neg);
-  background: var(--danger-soft);
+}
+
+.sparkline .spark-flat {
+  color: var(--muted);
 }
 
 .detail-grid {

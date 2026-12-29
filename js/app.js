@@ -570,20 +570,6 @@ async function handleDeleteMatch(id) {
 /* Rendering                                                           */
 /* ------------------------------------------------------------------ */
 
-function trendSlopeDown(values) {
-  if (values.length < 2) return false;
-  const meanX = (values.length - 1) / 2;
-  const meanY = values.reduce((sum, value) => sum + value, 0) / values.length;
-  let covariance = 0;
-  let variance = 0;
-  values.forEach((value, index) => {
-    const dx = index - meanX;
-    covariance += dx * (value - meanY);
-    variance += dx * dx;
-  });
-  return variance > 0 && covariance < 0;
-}
-
 function sparkline(values) {
   const W = 480;
   const H = 120;
@@ -594,21 +580,28 @@ function sparkline(values) {
   const span = max - min;
   const x = (i) => (values.length === 1 ? W / 2 : padX + (i / (values.length - 1)) * (W - padX * 2));
   const y = (v) => (span === 0 ? H / 2 : padY + (1 - (v - min) / span) * (H - padY * 2));
-  const pts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
   const last = values.length - 1;
-  const down = trendSlopeDown(values);
-  const line =
-    values.length > 1
-      ? `<polyline points="${pts.join(' ')}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`
-      : '';
-  const area =
-    values.length > 1
-      ? `<polygon points="${x(0).toFixed(1)},${H} ${pts.join(' ')} ${x(last).toFixed(1)},${H}" fill="url(#spark-fill)" />`
-      : '';
-  return `<svg class="sparkline${down ? ' slope-down' : ''}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Elo history from ${values[0]} to ${values[last]}${down ? ', downward trend' : ''}">
-    <defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
-    ${area}${line}
-    <circle cx="${x(last).toFixed(1)}" cy="${y(values[last]).toFixed(1)}" r="5" fill="currentColor" stroke="var(--surface)" stroke-width="2.5" />
+  const segmentDir = (from, to) => (to > from ? 'up' : to < from ? 'down' : 'flat');
+  let areas = '';
+  let segments = '';
+  for (let i = 1; i < values.length; i++) {
+    const dir = segmentDir(values[i - 1], values[i]);
+    const x0 = x(i - 1).toFixed(1);
+    const y0 = y(values[i - 1]).toFixed(1);
+    const x1 = x(i).toFixed(1);
+    const y1 = y(values[i]).toFixed(1);
+    areas += `<polygon points="${x0},${H} ${x0},${y0} ${x1},${y1} ${x1},${H}" fill="url(#spark-fill-${dir})" />`;
+    segments += `<line class="spark-segment spark-${dir}" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />`;
+  }
+  const lastDir = values.length > 1 ? segmentDir(values[last - 1], values[last]) : 'flat';
+  return `<svg class="sparkline" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Elo history from ${values[0]} to ${values[last]} (green segments up, red segments down)">
+    <defs>
+      <linearGradient id="spark-fill-up" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0%" stop-color="var(--pos)" stop-opacity="0.26"/><stop offset="100%" stop-color="var(--pos)" stop-opacity="0"/></linearGradient>
+      <linearGradient id="spark-fill-down" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0%" stop-color="var(--neg)" stop-opacity="0.26"/><stop offset="100%" stop-color="var(--neg)" stop-opacity="0"/></linearGradient>
+      <linearGradient id="spark-fill-flat" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${H}"><stop offset="0%" stop-color="var(--muted)" stop-opacity="0.18"/><stop offset="100%" stop-color="var(--muted)" stop-opacity="0"/></linearGradient>
+    </defs>
+    ${areas}${segments}
+    <circle class="spark-dot spark-${lastDir}" cx="${x(last).toFixed(1)}" cy="${y(values[last]).toFixed(1)}" r="5" fill="currentColor" stroke="var(--surface)" stroke-width="2.5" />
   </svg>`;
 }
 
