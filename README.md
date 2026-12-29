@@ -6,6 +6,7 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Full statistics** – leaderboard, selectable player detail (Elo chart, wins, win rate, average/best finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
+- **About** – short description of how ratings work and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, confirmed by the Dictator.
 
 The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
 rating changes, and Largest Remainder rounding:
@@ -47,9 +48,9 @@ derived by replaying matches in chronological order (`date`, then creation time,
 
 ### Provisional players and newcomer boost
 
-- A player is **provisional** until they have completed `PROVISIONAL_GAMES = 5` matches. Provisional
-  players are shown separately (no official rank, `X of 5` games) and are excluded from the Leader
-  card until they qualify. A player with 0 games is provisional too.
+- A player is **provisional** until they have completed `PROVISIONAL_GAMES = 5` matches. In the UI,
+  provisional players are shown as **Newcomers** (no official rank, `X of 5` games) and are excluded
+  from the Leader card until they qualify. A player with 0 games is provisional too.
 - While a participant is provisional before a match (based on the number of games they had *before*
   that match in the chronological replay), **only that participant's own K** is multiplied by
   `CALIBRATION_MULTIPLIER = 1.2`: `K_player = baseK × 1.2`. Regular participants in the same match
@@ -96,7 +97,7 @@ with the static files and a generated `dist/js/config.js`; see [Deploying to Net
 
 `/?demo=1` runs the same UI against an in-memory backend seeded with five players and six
 matches. Alice, Bob and Carol reach the ranked list (5+ games), while Dave (3 games) and Eve (0
-games) remain provisional. Matches 1–5 are played entirely by newcomers, so every participant uses
+games) remain newcomers. Matches 1–5 are played entirely by newcomers, so every participant uses
 the ×1.2 boost; match 6 (Alice, Bob, Dave) is a mixed match where only Dave is boosted (`×1.2`)
 and Alice/Bob use normal K. Nothing is saved and Firebase is never contacted, so it is a safe way
 to try the UI.

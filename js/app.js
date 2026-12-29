@@ -86,7 +86,7 @@ function deltaClass(n) {
 
 function tabFromHash() {
   const tab = location.hash.replace(/^#\/?/, '');
-  return ['stats', 'players', 'add'].includes(tab) ? tab : 'stats';
+  return ['stats', 'players', 'add', 'about'].includes(tab) ? tab : 'stats';
 }
 
 function playerName(id) {
@@ -570,6 +570,20 @@ async function handleDeleteMatch(id) {
 /* Rendering                                                           */
 /* ------------------------------------------------------------------ */
 
+function trendSlopeDown(values) {
+  if (values.length < 2) return false;
+  const meanX = (values.length - 1) / 2;
+  const meanY = values.reduce((sum, value) => sum + value, 0) / values.length;
+  let covariance = 0;
+  let variance = 0;
+  values.forEach((value, index) => {
+    const dx = index - meanX;
+    covariance += dx * (value - meanY);
+    variance += dx * dx;
+  });
+  return variance > 0 && covariance < 0;
+}
+
 function sparkline(values) {
   const W = 480;
   const H = 120;
@@ -582,6 +596,7 @@ function sparkline(values) {
   const y = (v) => (span === 0 ? H / 2 : padY + (1 - (v - min) / span) * (H - padY * 2));
   const pts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
   const last = values.length - 1;
+  const down = trendSlopeDown(values);
   const line =
     values.length > 1
       ? `<polyline points="${pts.join(' ')}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`
@@ -590,7 +605,7 @@ function sparkline(values) {
     values.length > 1
       ? `<polygon points="${x(0).toFixed(1)},${H} ${pts.join(' ')} ${x(last).toFixed(1)},${H}" fill="url(#spark-fill)" />`
       : '';
-  return `<svg class="sparkline" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Elo history from ${values[0]} to ${values[last]}">
+  return `<svg class="sparkline${down ? ' slope-down' : ''}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Elo history from ${values[0]} to ${values[last]}${down ? ', downward trend' : ''}">
     <defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/><stop offset="100%" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
     ${area}${line}
     <circle cx="${x(last).toFixed(1)}" cy="${y(values[last]).toFixed(1)}" r="5" fill="currentColor" stroke="var(--surface)" stroke-width="2.5" />
@@ -700,6 +715,7 @@ function renderShell(content) {
           ${tabLink('stats', 'Full statistics')}
           ${tabLink('players', 'Players')}
           ${tabLink('add', 'Add match')}
+          ${tabLink('about', 'About')}
         </nav>
         <div class="account">
           ${
@@ -774,7 +790,7 @@ function renderPlayerDetail(id) {
   const rankEntry = stats.provisional ? null : visibleRanking().find((r) => r.id === id);
   const statusLabel = rankEntry
     ? `Rank #${rankEntry.rank} · `
-    : `Provisional · ${stats.played} of ${PROVISIONAL_GAMES} games · `;
+    : `Newcomer · ${stats.played} of ${PROVISIONAL_GAMES} games · `;
   const history = state.computed.history[id] || [];
   const series = [stats.initialElo, ...history.map((h) => h.after)];
   const recent = [...history].reverse();
@@ -842,7 +858,7 @@ function renderHistory() {
             <div class="match-head">
               <div><strong>${formatDate(match.date)}</strong><span class="muted small"> · ${match.playerCount} players</span>${
                 match.calibration
-                  ? ` <span class="tag tag-accent" title="Newcomer boost: provisional players used K ×${CALIBRATION_MULTIPLIER} for their own change">Newcomer ×${CALIBRATION_MULTIPLIER}</span>`
+                  ? ` <span class="tag tag-accent" title="Newcomer boost: newcomers used K ×${CALIBRATION_MULTIPLIER} for their own change">Newcomer ×${CALIBRATION_MULTIPLIER}</span>`
                   : ''
               }</div>
               <div class="match-actions">
@@ -912,7 +928,7 @@ function renderStats() {
       <div class="card stat-card">
         <span class="stat-label">Players</span>
         <strong class="stat-value">${visibleIds.size}</strong>
-        <span class="stat-sub">${activePlayerCount()} active${provisional.length ? ` · ${provisional.length} provisional` : ''}</span>
+        <span class="stat-sub">${activePlayerCount()} active${provisional.length ? ` · ${provisional.length} newcomer${provisional.length === 1 ? '' : 's'}` : ''}</span>
       </div>
     </section>
 
@@ -967,7 +983,7 @@ function renderStats() {
       provisional.length
         ? `<section class="card">
       <div class="card-head">
-        <h2>Provisional players</h2>
+        <h2>Newcomers</h2>
         <span class="muted small">${provisional.length} · fewer than ${PROVISIONAL_GAMES} games</span>
       </div>
       <div class="table-wrap">
@@ -987,7 +1003,7 @@ function renderStats() {
                 const p = players[id];
                 const selected = selectedId === id;
                 return `<tr class="clickable${selected ? ' selected' : ''}" data-action="select-player" data-id="${esc(id)}">
-                  <td class="player-cell"><button type="button" class="player-link" data-action="select-player" data-id="${esc(id)}" aria-expanded="${selected}" aria-controls="player-detail">${esc(p.name)}</button>${p.active === false ? ' <span class="tag">inactive</span>' : ''} <span class="tag tag-accent">provisional</span></td>
+                  <td class="player-cell"><button type="button" class="player-link" data-action="select-player" data-id="${esc(id)}" aria-expanded="${selected}" aria-controls="player-detail">${esc(p.name)}</button>${p.active === false ? ' <span class="tag">inactive</span>' : ''} <span class="tag tag-accent">newcomer</span></td>
                   <td class="num"><strong>${s.elo}</strong></td>
                   <td class="num">${s.played} of ${PROVISIONAL_GAMES}</td>
                   <td class="num ${s.lastDelta === null ? '' : deltaClass(s.lastDelta)}">${s.lastDelta === null ? '—' : signed(s.lastDelta)}</td>
@@ -997,7 +1013,7 @@ function renderStats() {
           </tbody>
         </table>
       </div>
-      <p class="hint table-hint">Provisional players are unranked until ${PROVISIONAL_GAMES} completed games. While provisional, a player's own rating change uses ×${CALIBRATION_MULTIPLIER} K; regular players use normal K.</p>
+      <p class="hint table-hint">Newcomers are unranked until ${PROVISIONAL_GAMES} completed games. While a newcomer, a player's own rating change uses ×${CALIBRATION_MULTIPLIER} K; regular players use normal K.</p>
     </section>`
         : ''
     }
@@ -1173,11 +1189,44 @@ function renderAddMatch() {
   </section>`;
 }
 
+function renderAbout() {
+  return `<section class="card">
+      <div class="card-head">
+        <div>
+          <h2>About Poker Elo</h2>
+          <p class="muted small">A private Elo tracker for our home poker games.</p>
+        </div>
+      </div>
+      <p class="about-lead">Every game is recorded in finishing order. Ratings, history and statistics are recalculated automatically from the full match log, so editing, deleting or backdating a match keeps everything in sync.</p>
+      <div class="about-grid">
+        <div class="about-box">
+          <h3 class="subhead">How it works</h3>
+          <ul class="about-list">
+            <li>Each match has <strong>2–9 players</strong>; finishing order determines each player’s score.</li>
+            <li>Ratings use an Elo formula tuned for table size, from K = 100 heads-up up to K ≈ 154.92 for 9 players.</li>
+            <li>Newcomers use K ×1.2 for their own rating change during their first ${PROVISIONAL_GAMES} games; regular players use normal K.</li>
+            <li>After ${PROVISIONAL_GAMES} completed games, a newcomer joins the official leaderboard.</li>
+            <li>New players start at ${STARTING_ELO} Elo unless a different starting Elo is set.</li>
+          </ul>
+        </div>
+        <div class="about-box">
+          <h3 class="subhead">House rules</h3>
+          <ul class="about-list">
+            <li>Only <strong>No-Limit Texas Hold’em</strong> tournaments count.</li>
+            <li>Every counted tournament has <strong>2–9 players</strong>.</li>
+            <li>Results are official only when confirmed by the <strong>Dictator</strong>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>`;
+}
+
 function renderApp() {
   let content;
   if (state.loading) content = renderLoading();
   else if (state.tab === 'players') content = renderPlayers();
   else if (state.tab === 'add') content = renderAddMatch();
+  else if (state.tab === 'about') content = renderAbout();
   else content = renderStats();
   return renderShell(content);
 }
