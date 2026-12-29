@@ -592,8 +592,8 @@ function sparkline(values) {
     const x1 = x(i).toFixed(1);
     const y1 = y(values[i]).toFixed(1);
     areas += `<polygon points="${x0},${H} ${x0},${y0} ${x1},${y1} ${x1},${H}" fill="url(#spark-fill-${dir})" />`;
-    guides += `<line class="spark-guide spark-${dir}" x1="${x1}" y1="${y1}" x2="${x1}" y2="${H}" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 5" stroke-linecap="round" />`;
-    segments += `<line class="spark-segment spark-${dir}" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />`;
+    guides += `<line class="spark-guide" x1="${x1}" y1="${y1}" x2="${x1}" y2="${H}" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 5" stroke-linecap="round" />`;
+    segments += `<line class="spark-segment spark-${dir}" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="currentColor" stroke-width="2.5" stroke-linecap="butt" />`;
   }
   const lastDir = values.length > 1 ? segmentDir(values[last - 1], values[last]) : 'flat';
   return `<svg class="sparkline" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Elo history from ${values[0]} to ${values[last]} (green segments up, red segments down)">

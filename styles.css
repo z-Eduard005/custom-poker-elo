@@ -719,6 +719,7 @@ code {
 }
 
 .sparkline .spark-guide {
+  color: var(--muted);
   opacity: 0.5;
 }
 
