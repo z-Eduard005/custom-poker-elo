@@ -3,7 +3,7 @@
 A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by Firebase
 (Authentication + Realtime Database).
 
-- **Full statistics** – leaderboard, selectable player detail (Elo chart, wins, win rate, average/best finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
+- **Full statistics** – leaderboard, selectable player detail (Elo chart, win rate, average finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
 - **About** – short description of how ratings work and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, confirmed by the Dictator.

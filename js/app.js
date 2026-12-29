@@ -810,10 +810,8 @@ function renderPlayerDetail(id) {
         : '<p class="muted small">No matches played yet — the Elo chart appears after their first game.</p>'
     }
     <div class="detail-grid">
-      ${statBox('Wins', stats.played ? `${stats.wins} of ${stats.played}` : '—')}
       ${statBox('Win rate', stats.played ? `${Math.round(stats.winRate * 100)}%` : '—')}
       ${statBox('Avg finish', stats.avgPlace === null ? '—' : stats.avgPlace.toFixed(2))}
-      ${statBox('Best finish', stats.bestPlace === null ? '—' : ordinal(stats.bestPlace))}
       ${statBox('Peak Elo', stats.peakElo)}
       ${statBox('Lowest Elo', stats.lowElo)}
       ${statBox('Biggest gain', stats.biggestGain ? signed(stats.biggestGain) : '—', stats.biggestGain ? 'delta-pos' : '')}
