@@ -3,7 +3,7 @@
 // Core formula:
 //   K = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // variance-stabilized by field size
 //   S = (n - 1 - i) / (n - 1)
-//   E = average over opponents of 1 / (1 + 10 ** ((op - me) / 400))
+//   E = average over opponents of 1 / (1 + 10 ** ((op - me) / RATING_DIVIDER))
 //   x = K * (S - E)                         // exact, unrounded change
 //   d = Largest Remainder rounding of x     // integer changes summing to exactly 0
 //
@@ -11,9 +11,12 @@
 // (n + 1) / (12 * (n - 1)). Setting K proportional to 1 / sd(S) keeps the
 // typical rating swing statistically comparable across table sizes:
 //   K(n) = c * sqrt(3 * (n - 1) / (n + 1))
-// With c = 87 a heads-up player winning 20 games in a row against an opponent
-// who always matches their rating reaches ~2000 Elo (3 calibrated wins at
-// K = 174 plus 17 normal wins at K = 87, with E = 0.5 every game).
+// Rating scale: K_COEFFICIENT = 100 with RATING_DIVIDER = 2000 preserves the
+// classic Elo K/divider balance (20 / 400 = 100 / 2000, a 5x-rescaled classic
+// rating scale). For equal-rating normal heads-up matches K = 100 adds +50 to
+// the winner, so 20 normal wins gain exactly +1000. With the 2x provisional
+// calibration the first 3 wins use K = 200 and add +100 each, so a new player
+// winning 20 straight gains 3 * 100 + 17 * 50 = +1150 (~2150 Elo).
 //
 // Largest Remainder rounding: floor every exact change, then hand out the
 // remaining points needed to reach a zero sum to the largest fractional
@@ -38,7 +41,8 @@ export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 9;
 export const PROVISIONAL_GAMES = 3;
 export const CALIBRATION_MULTIPLIER = 2;
-export const K_COEFFICIENT = 87;
+export const K_COEFFICIENT = 100;
+export const RATING_DIVIDER = 2000;
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -108,7 +112,7 @@ export function computeMatchDeltas(ratings, order, gamesPlayed = null) {
     for (let j = 0; j < n; j++) {
       if (j === i) continue;
       const opponent = normElo(ratings[order[j]]);
-      sum += 1 / (1 + 10 ** ((opponent - before) / 400));
+      sum += 1 / (1 + 10 ** ((opponent - before) / RATING_DIVIDER));
     }
     const expected = sum / (n - 1);
     const score = (n - 1 - i) / (n - 1);

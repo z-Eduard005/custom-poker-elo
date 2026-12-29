@@ -10,10 +10,11 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 The Elo formula uses a variance-stabilized K factor with zero-sum Largest Remainder rounding:
 
 ```
-K_COEFFICIENT = 87
+K_COEFFICIENT = 100
+RATING_DIVIDER = 2000
 K(n) = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // n = playerCount, 2..9
 S = (n - 1 - i) / (n - 1)                 // i = finishing index, 0 = 1st place
-E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / 400))
+E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / RATING_DIVIDER))
 x = K * (S - E)                           // exact, unrounded change
 delta = Largest Remainder rounding of x
 ```
@@ -21,11 +22,16 @@ delta = Largest Remainder rounding of x
 For equal players the normalized rank score `S` has variance `(n + 1) / (12 * (n - 1))`.
 Scaling `K` by `1 / sd(S)` keeps the typical rating swing statistically comparable across table
 sizes: `K(n) = c * sqrt(3 * (n - 1) / (n + 1))`. It grows sublinearly with field size and
-saturates: 2 players = 87, 3 ≈ 106.55, 4 ≈ 116.72, 5 ≈ 123.04, 6 ≈ 127.35, 7 = 130.5,
-8 ≈ 132.89, 9 ≈ 134.78. With `K_COEFFICIENT = 87`, a heads-up player starting at 1000 who faces
-an equal-rated opponent in each game (`E = 0.5` every game) and wins 20 straight reaches ~2009 Elo:
-3 calibrated wins at `K = 174` (+87 each) plus 17 normal wins at `K = 87` (+43.5 exact, rounded
-to +44 each by Largest Remainder) is +1009 total.
+saturates: 2 players = 100, 3 ≈ 122.47, 4 ≈ 134.16, 5 ≈ 141.42, 6 ≈ 146.39, 7 = 150,
+8 ≈ 152.75, 9 ≈ 154.92.
+
+`K_COEFFICIENT = 100` together with `RATING_DIVIDER = 2000` preserves the classic Elo K/divider
+ratio (`20 / 400 = 100 / 2000`): it is a 5× rescaling of the classic rating scale. Rating gaps and
+deltas are 5× larger while expected scores relative to the rating scale stay classic (e.g. a
+400-point gap gives `E ≈ 0.613`, a 2000-point gap gives `E ≈ 0.909`). For equal-rating normal
+heads-up matches `K = 100` adds +50 to the winner, so 20 normal wins gain exactly +1000
+(1000 → 2000 Elo). With the `×2` provisional calibration the first 3 wins use `K = 200` and add
++100 each, so a new player winning 20 straight gains `3 × 100 + 17 × 50 = +1150` (~2150 Elo).
 
 Changes are never rounded independently (`Math.round`). Each exact change is floored, then the
 points still missing to reach a zero sum are handed out (+1 each) to the players with the largest
@@ -50,8 +56,8 @@ derived by replaying matches in chronological order (`date`, then creation time,
   unchanged. Because every participant in that match shares the same scaled K, the exact changes
   still sum to zero and Largest Remainder rounding still produces integer deltas summing to
   exactly `0`.
-- `PROVISIONAL_GAMES`, `CALIBRATION_MULTIPLIER` and `K_COEFFICIENT` live at the top of
-  `js/elo.js`. Because calibration is evaluated during replay, adding, editing or deleting matches
+- `PROVISIONAL_GAMES`, `CALIBRATION_MULTIPLIER`, `K_COEFFICIENT` and `RATING_DIVIDER` live at the
+  top of `js/elo.js`. Because calibration is evaluated during replay, adding, editing or deleting matches
   (including backdated ones) recalculates which matches were calibrated. The match history marks
   calibrated matches with a `K ×2` badge and the add-match preview shows the effective K (formatted
   to at most 2 decimal places; the engine keeps the exact value).
@@ -291,10 +297,11 @@ npm test
 ```
 
 Runs the Node built-in test runner against `js/elo.js` (27 tests covering the variance-stabilized
-K formula and coefficient (including the 20-win heads-up target), expected score, Largest
-Remainder / zero-sum rounding across 2–9 players, provisional status, calibration K (including
-zero-sum with calibration and backdated flips), ordering/tie-breaks, backdated insertion, edits,
-validation, custom starting Elo and defensive handling of corrupted matches).
+K formula, coefficient and rating divider (including normal 20-win and calibrated 20-win heads-up
+scenarios), expected score, Largest Remainder / zero-sum rounding across 2–9 players,
+provisional status, calibration K (including zero-sum with calibration and backdated flips),
+ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo and defensive
+handling of corrupted matches).
 
 ---
 
