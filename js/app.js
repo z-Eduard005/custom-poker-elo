@@ -450,9 +450,10 @@ function updateMatchPreview() {
 
   const n = formState.order.length;
   const formatK = (value) => String(Number(value.toFixed(2)));
+  const boostedK = result.baseK * CALIBRATION_MULTIPLIER;
   const kLabel = result.calibration
-    ? `K = ${formatK(result.k)} (×${CALIBRATION_MULTIPLIER} calibration) for ${n} players`
-    : `K = ${formatK(result.k)} for ${n} players`;
+    ? `K = ${formatK(result.baseK)} for ${n} players · newcomer ×${CALIBRATION_MULTIPLIER} (${formatK(boostedK)})`
+    : `K = ${formatK(result.baseK)} for ${n} players`;
   previewEl.innerHTML = `
     <div class="preview-head">
       <span class="preview-title">Projected result</span>
@@ -474,7 +475,11 @@ function updateMatchPreview() {
             .map(
               (row) => `<tr>
                 <td class="num">${row.place}</td>
-                <td class="player-cell">${esc(playerName(row.id))}</td>
+                <td class="player-cell">${esc(playerName(row.id))}${
+                  row.k > result.baseK
+                    ? ` <span class="tag tag-accent" title="Newcomer boost: K ×${CALIBRATION_MULTIPLIER}">×${CALIBRATION_MULTIPLIER}</span>`
+                    : ''
+                }</td>
                 <td class="num">${row.before}</td>
                 <td class="num ${deltaClass(row.delta)}">${signed(row.delta)}</td>
                 <td class="num"><strong>${row.after}</strong></td>
@@ -486,7 +491,7 @@ function updateMatchPreview() {
     </div>
     ${
       result.calibration
-        ? `<p class="hint preview-note">Calibration: at least one player has fewer than ${PROVISIONAL_GAMES} completed games, so K is doubled (×${CALIBRATION_MULTIPLIER}) for everyone in this match.</p>`
+        ? `<p class="hint preview-note">Newcomer boost: players with fewer than ${PROVISIONAL_GAMES} completed games use K ×${CALIBRATION_MULTIPLIER} (${formatK(boostedK)}) for their own change; regular players use K ${formatK(result.baseK)}.</p>`
         : ''
     }
     ${
@@ -742,7 +747,7 @@ function visibleRanking() {
 }
 
 // Provisional players: fewer than PROVISIONAL_GAMES completed games. Ordered by
-// games played (closest to finishing calibration first), then Elo, then name.
+// games played (closest to finishing provisional games first), then Elo, then name.
 function provisionalPlayers() {
   return visiblePlayers()
     .filter(({ id }) => state.computed.stats[id].played < PROVISIONAL_GAMES)
@@ -837,7 +842,7 @@ function renderHistory() {
             <div class="match-head">
               <div><strong>${formatDate(match.date)}</strong><span class="muted small"> · ${match.playerCount} players</span>${
                 match.calibration
-                  ? ` <span class="tag tag-accent" title="Calibration: K was ×${CALIBRATION_MULTIPLIER} because a provisional player took part">K ×${CALIBRATION_MULTIPLIER}</span>`
+                  ? ` <span class="tag tag-accent" title="Newcomer boost: provisional players used K ×${CALIBRATION_MULTIPLIER} for their own change">Newcomer ×${CALIBRATION_MULTIPLIER}</span>`
                   : ''
               }</div>
               <div class="match-actions">
@@ -852,7 +857,11 @@ function renderHistory() {
                     .map(
                       (row) => `<tr>
                         <td class="num place-col">${row.place}</td>
-                        <td class="player-cell">${esc(playerName(row.id))}</td>
+                        <td class="player-cell">${esc(playerName(row.id))}${
+                          row.k > match.baseK
+                            ? ` <span class="tag tag-accent" title="Newcomer boost: K ×${CALIBRATION_MULTIPLIER}">×${CALIBRATION_MULTIPLIER}</span>`
+                            : ''
+                        }</td>
                         <td class="num delta-col ${deltaClass(row.delta)}">${signed(row.delta)}</td>
                         <td class="num elo-col muted">${row.before} → <strong>${row.after}</strong></td>
                       </tr>`,
@@ -988,7 +997,7 @@ function renderStats() {
           </tbody>
         </table>
       </div>
-      <p class="hint table-hint">Provisional players are unranked until ${PROVISIONAL_GAMES} completed games. While any provisional player is in a match, that match uses ×${CALIBRATION_MULTIPLIER} K for everyone.</p>
+      <p class="hint table-hint">Provisional players are unranked until ${PROVISIONAL_GAMES} completed games. While provisional, a player's own rating change uses ×${CALIBRATION_MULTIPLIER} K; regular players use normal K.</p>
     </section>`
         : ''
     }

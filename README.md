@@ -7,15 +7,17 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
 
-The Elo formula uses a variance-stabilized K factor with zero-sum Largest Remainder rounding:
+The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
+rating changes, and Largest Remainder rounding:
 
 ```
 K_COEFFICIENT = 100
 RATING_DIVIDER = 2000
 K(n) = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // n = playerCount, 2..9
+K_player = K(n) * 1.2 for provisional players, else K(n)
 S = (n - 1 - i) / (n - 1)                 // i = finishing index, 0 = 1st place
 E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / RATING_DIVIDER))
-x = K * (S - E)                           // exact, unrounded change
+x = K_player * (S - E)                    // exact, unrounded change
 delta = Largest Remainder rounding of x
 ```
 
@@ -30,37 +32,43 @@ ratio (`20 / 400 = 100 / 2000`): it is a 5× rescaling of the classic rating sca
 deltas are 5× larger while expected scores relative to the rating scale stay classic (e.g. a
 400-point gap gives `E ≈ 0.613`, a 2000-point gap gives `E ≈ 0.909`). For equal-rating normal
 heads-up matches `K = 100` adds +50 to the winner, so 20 normal wins gain exactly +1000
-(1000 → 2000 Elo). With the `×2` provisional calibration the first 3 wins use `K = 200` and add
-+100 each, so a new player winning 20 straight gains `3 × 100 + 17 × 50 = +1150` (~2150 Elo).
+(1000 → 2000 Elo). With the ×1.2 newcomer boost the first 5 wins use `K = 120` and add +60 each,
+so a new player winning 20 straight gains `5 × 60 + 15 × 50 = +1050` (~2050 Elo).
 
 Changes are never rounded independently (`Math.round`). Each exact change is floored, then the
-points still missing to reach a zero sum are handed out (+1 each) to the players with the largest
-fractional remainders; ties in the fractional remainder go to the better finisher. The integer
-deltas therefore sum to exactly `0` after every tournament: no Elo points are created or destroyed,
-total Elo is conserved, and every rating stays a whole number. All players' new ratings are
-calculated from the same pre-match ratings before any of them are applied.
+points still missing to reach the nearest integer total are handed out (+1 each) to the players
+with the largest fractional remainders; ties in the fractional remainder go to the better finisher.
+When every participant shares the same K (all regular or all boosted), the exact total is zero and
+the integer deltas sum to exactly `0`: no Elo points are created or destroyed. All players' new
+ratings are calculated from the same pre-match ratings before any of them are applied.
 
 Matches are the single source of truth: only players and matches are stored, and ratings/stats are
 derived by replaying matches in chronological order (`date`, then creation time, then id).
 
-### Provisional players and calibration K
+### Provisional players and newcomer boost
 
-- A player is **provisional** until they have completed `PROVISIONAL_GAMES = 3` matches. Provisional
-  players are shown separately (no official rank, `X of 3` games) and are excluded from the Leader
+- A player is **provisional** until they have completed `PROVISIONAL_GAMES = 5` matches. Provisional
+  players are shown separately (no official rank, `X of 5` games) and are excluded from the Leader
   card until they qualify. A player with 0 games is provisional too.
-- If a match includes **any** provisional player (based on the number of games each participant had
-  *before* that match in the chronological replay), the whole match uses
-  `K = baseK × CALIBRATION_MULTIPLIER` (`CALIBRATION_MULTIPLIER = 2`) for **all** participants.
-  No provisional player in the match means the normal K.
-- Only K is scaled: `S`, expected score `E` and the variance-stabilized base K formula are
-  unchanged. Because every participant in that match shares the same scaled K, the exact changes
-  still sum to zero and Largest Remainder rounding still produces integer deltas summing to
-  exactly `0`.
+- While a participant is provisional before a match (based on the number of games they had *before*
+  that match in the chronological replay), **only that participant's own K** is multiplied by
+  `CALIBRATION_MULTIPLIER = 1.2`: `K_player = baseK × 1.2`. Regular participants in the same match
+  keep the normal `baseK` (×1).
+- Only each participant's K is scaled: `S`, expected score `E` and the variance-stabilized base K
+  formula are unchanged.
+- **Accepted rating drift:** when newcomers and regulars play together, the match is no longer
+  zero-sum. E.g. in equal-rating heads-up, a newcomer (0 games) beating a regular (5+ games) gains
+  `K = 120 → +60` while the regular loses `K = 100 → −50`, creating +10 Elo; the reverse result
+  destroys 10. Matches where everyone shares the same K remain strictly zero-sum. Rounding targets
+  the nearest integer to the exact sum, so the rounded total stays as close as possible to the
+  exact drift.
 - `PROVISIONAL_GAMES`, `CALIBRATION_MULTIPLIER`, `K_COEFFICIENT` and `RATING_DIVIDER` live at the
-  top of `js/elo.js`. Because calibration is evaluated during replay, adding, editing or deleting matches
-  (including backdated ones) recalculates which matches were calibrated. The match history marks
-  calibrated matches with a `K ×2` badge and the add-match preview shows the effective K (formatted
-  to at most 2 decimal places; the engine keeps the exact value).
+  top of `js/elo.js`. Because provisional status is evaluated during replay, adding, editing or
+  deleting matches (including backdated ones) recalculates which participants were boosted. The
+  match history marks matches with any boosted participant with a `Newcomer ×1.2` badge and tags
+  only the boosted participant rows with `×1.2`; the add-match preview shows the base K, the boosted
+  K and the same per-row tags (values formatted to at most 2 decimal places; the engine keeps exact
+  values).
 
 ---
 
@@ -86,10 +94,12 @@ with the static files and a generated `dist/js/config.js`; see [Deploying to Net
 
 ### Demo mode
 
-`/?demo=1` runs the same UI against an in-memory backend seeded with five players and four
-matches. In the demo, matches 1–3 use calibration K (players still had fewer than 3 games), match 4
-uses normal K, Dave (2 games) and Eve (0 games) remain provisional, and Alice/Bob/Carol are ranked.
-Nothing is saved and Firebase is never contacted, so it is a safe way to try the UI.
+`/?demo=1` runs the same UI against an in-memory backend seeded with five players and six
+matches. Alice, Bob and Carol reach the ranked list (5+ games), while Dave (3 games) and Eve (0
+games) remain provisional. Matches 1–5 are played entirely by newcomers, so every participant uses
+the ×1.2 boost; match 6 (Alice, Bob, Dave) is a mixed match where only Dave is boosted (`×1.2`)
+and Alice/Bob use normal K. Nothing is saved and Firebase is never contacted, so it is a safe way
+to try the UI.
 
 ---
 
@@ -278,9 +288,9 @@ Yes — you do not need to clear or archive history.
 - Editing a match's date or finishing order, deleting a match, adding a backdated match, or
   changing a player's **Starting Elo** all trigger a full replay, so every later match and every
   statistic is recalculated automatically.
-- Provisional status and calibration K are also derived during replay from the order of matches,
-  so backdated inserts, edits and deletes automatically update who was provisional and which
-  matches used vs. `×2` K.
+- Provisional status and the ×1.2 newcomer boost are also derived during replay from the order of
+  matches, so backdated inserts, edits and deletes automatically update who was provisional and
+  which participants used the boosted K.
 - A player's starting Elo is the Elo they had before their first match in the replay; changing it
   after the fact is allowed (the edit form warns that the player's matches will be recalculated).
 - Deleting a player is blocked while any match references them — delete those matches first.
@@ -296,12 +306,12 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` (27 tests covering the variance-stabilized
-K formula, coefficient and rating divider (including normal 20-win and calibrated 20-win heads-up
-scenarios), expected score, Largest Remainder / zero-sum rounding across 2–9 players,
-provisional status, calibration K (including zero-sum with calibration and backdated flips),
-ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo and defensive
-handling of corrupted matches).
+Runs the Node built-in test runner against `js/elo.js` (28 tests covering the variance-stabilized
+K formula, coefficient and rating divider (including normal 20-win and boosted 20-win heads-up
+scenarios), expected score, Largest Remainder rounding for zero-sum and non-zero totals across
+2–9 players, provisional status (5 games), per-participant ×1.2 newcomer boost and accepted
+mixed-match drift, backdated boost flips, ordering/tie-breaks, backdated insertion, edits,
+validation, custom starting Elo and defensive handling of corrupted matches).
 
 ---
 
@@ -314,7 +324,7 @@ server.js               Local zero-dependency server: static files + /js/config.
 scripts/build.js        Build script for static hosting: copies app to dist/, generates dist/js/config.js
 netlify.toml            Netlify config: build command, publish dir, no-store for config.js
 js/
-  elo.js                Pure Elo engine: computeMatchDeltas, kFactor, largestRemainderRound, replay, ratingsBefore, previewMatch, K/provisional/calibration constants
+  elo.js                Pure Elo engine: computeMatchDeltas, kFactor, largestRemainderRound, replay, ratingsBefore, previewMatch, K/provisional/newcomer-boost constants
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1

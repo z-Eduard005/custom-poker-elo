@@ -14,23 +14,25 @@
 // Rating scale: K_COEFFICIENT = 100 with RATING_DIVIDER = 2000 preserves the
 // classic Elo K/divider balance (20 / 400 = 100 / 2000, a 5x-rescaled classic
 // rating scale). For equal-rating normal heads-up matches K = 100 adds +50 to
-// the winner, so 20 normal wins gain exactly +1000. With the 2x provisional
-// calibration the first 3 wins use K = 200 and add +100 each, so a new player
-// winning 20 straight gains 3 * 100 + 17 * 50 = +1150 (~2150 Elo).
+// the winner, so 20 normal wins gain exactly +1000. Newcomers (first
+// PROVISIONAL_GAMES matches, judged by prior games in the replay) use
+// K * CALIBRATION_MULTIPLIER (x1.2) for their own rating change; regular
+// players use the normal K unchanged.
 //
 // Largest Remainder rounding: floor every exact change, then hand out the
-// remaining points needed to reach a zero sum to the largest fractional
-// remainders. Because the exact changes sum to zero (total score = total
-// expected score), every tournament is strictly zero-sum: no Elo points are
-// ever created or destroyed.
+// remaining points needed to reach the nearest integer total to the largest
+// fractional remainders. When every participant shares the same K (all regular
+// or all boosted), exact changes sum to zero and the rounded deltas sum to
+// exactly 0. When a boosted newcomer plays regulars, the exact changes do not
+// sum to zero: the newcomer's extra gain/loss creates or destroys rating points
+// (accepted rating drift). Rounding still keeps the total nearest to the exact
+// total.
 //
-// Provisional players & calibration:
+// Provisional players & newcomer boost:
 // A player is provisional until they have completed PROVISIONAL_GAMES matches.
-// Whenever a match includes any provisional player (judged by games played
-// before that match in the chronological replay), the whole match uses
-// CALIBRATION_MULTIPLIER times the normal K for every participant. Since all
-// participants share the same scaled K, exact changes still sum to zero and
-// the Largest Remainder rounding below stays strictly zero-sum.
+// Whenever a participant is still provisional before a match, only that
+// participant's K is multiplied by CALIBRATION_MULTIPLIER; regular participants
+// keep the base K.
 //
 // Matches are the single source of truth. Current ratings and statistics are
 // always derived by replaying matches in chronological order, so adding,
@@ -39,8 +41,8 @@
 export const STARTING_ELO = 1000;
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 9;
-export const PROVISIONAL_GAMES = 3;
-export const CALIBRATION_MULTIPLIER = 2;
+export const PROVISIONAL_GAMES = 5;
+export const CALIBRATION_MULTIPLIER = 1.2;
 export const K_COEFFICIENT = 100;
 export const RATING_DIVIDER = 2000;
 
@@ -65,14 +67,15 @@ export function normElo(value) {
   return Number.isFinite(n) ? n : STARTING_ELO;
 }
 
-// Largest Remainder (Hamilton) rounding for zero-sum Elo changes.
+// Largest Remainder (Hamilton) rounding for Elo changes.
 //
-// `values` are the exact, unrounded changes K * (S - E), which sum to zero.
-// Floors them all, then distributes the remaining points needed to bring the
-// sum back to zero (+1 each) to the players with the largest fractional
-// remainders. Ties in the fractional remainder go to the better finisher
-// (earlier index), so the result is deterministic. The returned integers
-// always sum to exactly 0.
+// `values` are the exact, unrounded changes K * (S - E). Floors them all, then
+// distributes the remaining points needed to reach the nearest integer total
+// (+1 each) to the players with the largest fractional remainders. Ties in the
+// fractional remainder go to the better finisher (earlier index), so the result
+// is deterministic. For zero-sum inputs the returned integers sum to exactly 0;
+// for mixed newcomer/regular matches the rounded total matches the exact total
+// as closely as possible.
 export function largestRemainderRound(values) {
   if (!values.length) return [];
   const floors = values.map((value) => Math.floor(value));
@@ -83,7 +86,9 @@ export function largestRemainderRound(values) {
     fraction: Math.round((value - floors[index]) * 1e9),
   }));
   const deltas = [...floors];
-  const remaining = -floors.reduce((sum, value) => sum + value, 0);
+  const exactTotal = values.reduce((sum, value) => sum + value, 0);
+  const roundedTotal = Math.round(exactTotal);
+  const remaining = roundedTotal - floors.reduce((sum, value) => sum + value, 0);
   if (remaining > 0) {
     fractions.sort((a, b) => b.fraction - a.fraction || a.index - b.index);
     for (let k = 0; k < remaining; k++) {
@@ -95,19 +100,19 @@ export function largestRemainderRound(values) {
 
 // Returns one row per player in finishing order (index 0 = 1st place).
 // `gamesPlayed` is an optional map of prior completed games per player. When
-// provided, any participant with fewer than PROVISIONAL_GAMES games turns on
-// calibration: the whole match uses K * CALIBRATION_MULTIPLIER for everyone.
-// Omitting the map keeps the plain (non-calibrated) K.
+// provided, each participant with fewer than PROVISIONAL_GAMES games uses
+// K * CALIBRATION_MULTIPLIER for their own change; regular participants use the
+// normal K. Omitting the map keeps the plain (non-boosted) K for everyone.
 export function computeMatchDeltas(ratings, order, gamesPlayed = null) {
   const n = order.length;
   const baseK = kFactor(n);
-  const calibration =
-    Boolean(gamesPlayed) && order.some((id) => Number(gamesPlayed[id] || 0) < PROVISIONAL_GAMES);
-  const K = baseK * (calibration ? CALIBRATION_MULTIPLIER : 1);
 
   // 1. Compute every player's exact change from the same pre-match ratings.
   const exact = order.map((id, i) => {
     const before = normElo(ratings[id]);
+    const provisional =
+      Boolean(gamesPlayed) && Number(gamesPlayed[id] || 0) < PROVISIONAL_GAMES;
+    const k = baseK * (provisional ? CALIBRATION_MULTIPLIER : 1);
     let sum = 0;
     for (let j = 0; j < n; j++) {
       if (j === i) continue;
@@ -116,10 +121,10 @@ export function computeMatchDeltas(ratings, order, gamesPlayed = null) {
     }
     const expected = sum / (n - 1);
     const score = (n - 1 - i) / (n - 1);
-    return { id, place: i + 1, before, expected, score, k: K, exact: K * (score - expected) };
+    return { id, place: i + 1, before, expected, score, k, exact: k * (score - expected) };
   });
 
-  // 2. Round all changes together (Largest Remainder) so they sum to exactly 0.
+  // 2. Round all changes together (Largest Remainder).
   const deltas = largestRemainderRound(exact.map((row) => row.exact));
 
   // 3. Build all rows before anything is applied to any player.
@@ -226,9 +231,9 @@ export function replay(players = {}, matches = {}) {
       date: match.date,
       createdAt: match.createdAt,
       playerCount: rows.length,
-      k: rows[0].k,
+      k: baseK,
       baseK,
-      calibration: rows[0].k > baseK,
+      calibration: rows.some((row) => row.k > baseK),
       participants: rows,
     });
   }
@@ -314,9 +319,14 @@ export function previewMatch(players, matches, date, order, editMatch = null) {
   const { ratings, gamesPlayed } = stateBefore(players, matches, target);
   const rows = computeMatchDeltas(ratings, order, gamesPlayed);
   const baseK = kFactor(order.length);
-  const k = rows[0]?.k ?? baseK;
   const laterCount = toMatchList(matches).filter(
     (m) => m.id !== (editMatch ? editMatch.id : null) && compareMatches(m, target) > 0,
   ).length;
-  return { rows, laterCount, k, baseK, calibration: k > baseK };
+  return {
+    rows,
+    laterCount,
+    k: baseK,
+    baseK,
+    calibration: rows.some((row) => row.k > baseK),
+  };
 }

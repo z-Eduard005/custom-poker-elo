@@ -39,16 +39,16 @@ test('K factor follows the variance-stabilized formula for 2-9 players', () => {
   assert.throws(() => kFactor(2.5));
 });
 
-test('heads-up equal-rating wins: +1000 normal, +1150 starting from provisional calibration', () => {
-  // Equal-rating heads-up winner: calibration K = 200 -> +100; normal K = 100 -> +50.
-  const calibrated = computeMatchDeltas({ a: 1000, b: 1000 }, ['a', 'b'], { a: 0, b: 0 });
-  const normal = computeMatchDeltas({ a: 1000, b: 1000 }, ['a', 'b'], { a: 3, b: 3 });
-  assert.equal(calibrated[0].delta, 100);
+test('heads-up equal-rating wins: +1000 normal, +1050 with first 5 ×1.2 newcomer matches', () => {
+  // Equal-rating heads-up winner: boosted K = 120 -> +60; normal K = 100 -> +50.
+  const boosted = computeMatchDeltas({ a: 1000, b: 1000 }, ['a', 'b'], { a: 0, b: 0 });
+  const normal = computeMatchDeltas({ a: 1000, b: 1000 }, ['a', 'b'], { a: 5, b: 5 });
+  assert.equal(boosted[0].delta, 60);
   assert.equal(normal[0].delta, 50);
   assert.equal(20 * normal[0].delta, 1000);
-  const totalGain = PROVISIONAL_GAMES * calibrated[0].delta + (20 - PROVISIONAL_GAMES) * normal[0].delta;
-  assert.equal(totalGain, 1150);
-  assert.equal(1000 + totalGain, 2150);
+  const totalGain = PROVISIONAL_GAMES * boosted[0].delta + (20 - PROVISIONAL_GAMES) * normal[0].delta;
+  assert.equal(totalGain, 1050);
+  assert.equal(1000 + totalGain, 2050);
 });
 
 test('two equal players: winner +50, loser -50', () => {
@@ -69,7 +69,7 @@ test('three equal players: +61, 0, -61', () => {
   assert.deepEqual(rows.map((r) => r.delta), [61, 0, -61]);
 });
 
-test('largest remainder rounding produces integers summing to exactly 0', () => {
+test('largest remainder rounding handles zero-sum and non-zero totals', () => {
   // [2.4, 2.4, -4.8]: floors [2, 2, -5] sum to -1; the 0.4/0.4 tie goes to the
   // better finisher (index 0) -> [3, 2, -5]. Independent rounding gave [2, 2, -5] (-1).
   const tied = largestRemainderRound([2.4, 2.4, -4.8]);
@@ -84,6 +84,10 @@ test('largest remainder rounding produces integers summing to exactly 0', () => 
   assert.deepEqual(largestRemainderRound([-4.6, 2.2, 2.4]), [-4, 2, 2]);
   // Two players: matches ordinary rounding, ties going to 1st place.
   assert.deepEqual(largestRemainderRound([7.5975, -7.5975]), [8, -8]);
+  // Non-zero exact total (mixed newcomer boost): rounded total is nearest integer.
+  const drift = largestRemainderRound([60.4, -50.4]);
+  assert.deepEqual(drift, [60, -50]);
+  assert.equal(drift.reduce((sum, value) => sum + value, 0), 10);
 });
 
 test('zero-sum Elo: case where independent rounding would create a point', () => {
@@ -100,7 +104,7 @@ test('zero-sum Elo: case where independent rounding would create a point', () =>
   assert.equal(rows.reduce((sum, row) => sum + row.after, 0), 700 + 700 + 900);
 });
 
-test('every tournament is strictly zero-sum for 2-9 players (randomised)', () => {
+test('every tournament with shared K is strictly zero-sum for 2-9 players (randomised)', () => {
   let seed = 0x9e3779b9;
   const rand = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -134,7 +138,7 @@ test('every tournament is strictly zero-sum for 2-9 players (randomised)', () =>
   }
 });
 
-test('replay conserves total Elo after every match', () => {
+test('replay conserves total Elo when all participants share the same K', () => {
   const ps = {
     a: { name: 'A', initialElo: 800 },
     b: { name: 'B', initialElo: 800 },
@@ -147,6 +151,8 @@ test('replay conserves total Elo after every match', () => {
     m0: { date: '2025-12-31', order: ['a', 'b', 'c', 'd'], createdAt: 0 },
     m2: { date: '2026-01-02', order: ['d', 'a', 'b', 'c'], createdAt: 2 },
   };
+  // All four players stay provisional (< 5 games), so every match uses the
+  // same ×1.2 K for everyone and remains zero-sum.
   const result = replay(ps, matches);
   for (const match of result.matches) {
     assert.equal(match.participants.reduce((sum, row) => sum + row.delta, 0), 0);
@@ -158,6 +164,21 @@ test('replay conserves total Elo after every match', () => {
   const ratings = Object.values(result.ratings);
   assert.equal(ratings.reduce((sum, value) => sum + value, 0), 800 + 800 + 1000 + 1234);
   assert.ok(ratings.every(Number.isInteger));
+});
+
+test('mixed newcomer/regular matches allow the accepted rating drift', () => {
+  // Newcomer a (0 prior games) beats regular b (5 prior games):
+  // a gets K 120 -> +60, b gets K 100 -> -50; +10 Elo is created.
+  const win = computeMatchDeltas({ a: 1000, b: 1000 }, ['a', 'b'], { a: 0, b: 5 });
+  assert.deepEqual(win.map((r) => r.k), [120, 100]);
+  assert.deepEqual(win.map((r) => r.delta), [60, -50]);
+  assert.equal(win.reduce((sum, row) => sum + row.delta, 0), 10);
+
+  // Reverse result: regular b wins +50, newcomer a loses -60; -10 Elo destroyed.
+  const loss = computeMatchDeltas({ a: 1000, b: 1000 }, ['b', 'a'], { a: 0, b: 5 });
+  assert.deepEqual(loss.map((r) => r.k), [100, 120]);
+  assert.deepEqual(loss.map((r) => r.delta), [50, -60]);
+  assert.equal(loss.reduce((sum, row) => sum + row.delta, 0), -10);
 });
 
 test('date validation rejects impossible dates', () => {
@@ -188,64 +209,66 @@ test('replay sorts by date (not insertion order) and restores ratings symmetrica
   };
   const result = replay(ps, matches);
   assert.deepEqual(result.matches.map((m) => m.id), ['jan1', 'jan2']);
-  // Both matches use calibration K (everyone is provisional with < 3 games):
-  // 3 players, base K = 100 * sqrt(1.5) ≈ 122.47 -> calibration K ≈ 244.95.
-  // jan1: +122/0/-122; jan2 reverses +135/0/-135 because the ratings are no
+  // Both matches use the newcomer boost for all participants (< 5 games):
+  // 3 players, base K = 100 * sqrt(1.5) ≈ 122.47 -> boosted K ≈ 146.97.
+  // jan1: +73/0/-73; jan2 reverses +78/0/-78 because the ratings are no
   // longer equal.
-  assert.deepEqual(result.ratings, { p1: 1013, p2: 1000, p3: 987 });
-  const calibrationK = kFactor(3) * CALIBRATION_MULTIPLIER;
-  assert.ok(result.matches.every((m) => m.calibration && m.k === calibrationK));
+  assert.deepEqual(result.ratings, { p1: 1005, p2: 1000, p3: 995 });
+  const baseK = kFactor(3);
+  const boostedK = baseK * CALIBRATION_MULTIPLIER;
+  assert.ok(result.matches.every((m) => m.calibration && m.k === baseK && m.baseK === baseK));
+  assert.ok(result.matches.every((m) => m.participants.every((row) => row.k === boostedK)));
 
   const p1 = result.stats.p1;
   assert.equal(p1.played, 2);
   assert.equal(p1.wins, 1);
   assert.equal(p1.avgPlace, 2);
   assert.equal(p1.bestPlace, 1);
-  assert.equal(p1.peakElo, 1013);
-  assert.equal(p1.lowElo, 878);
-  assert.equal(p1.biggestGain, 135);
-  assert.equal(p1.biggestLoss, -122);
-  assert.equal(p1.lastDelta, 135);
-  assert.deepEqual(result.history.p1.map((h) => h.after), [878, 1013]);
-  assert.deepEqual(result.history.p3.map((h) => h.after), [1122, 987]);
+  assert.equal(p1.peakElo, 1005);
+  assert.equal(p1.lowElo, 927);
+  assert.equal(p1.biggestGain, 78);
+  assert.equal(p1.biggestLoss, -73);
+  assert.equal(p1.lastDelta, 78);
+  assert.deepEqual(result.history.p1.map((h) => h.after), [927, 1005]);
+  assert.deepEqual(result.history.p3.map((h) => h.after), [1073, 995]);
 });
 
 test('ranking sorts by Elo, then wins, then matches played', () => {
   const ps = players('Alice', 'Bob', 'Carol', 'Dave');
   const matches = {
-    m1: { date: '2026-01-01', order: ['p1', 'p2'], createdAt: 1 }, // Alice 1100, Bob 900
+    m1: { date: '2026-01-01', order: ['p1', 'p2'], createdAt: 1 }, // Alice 1060, Bob 940
     m2: { date: '2026-01-02', order: ['p2', 'p3', 'p1'], createdAt: 2 },
   };
   const result = replay(ps, matches);
   const order = result.ranking.map((r) => r.id);
-  // m1 (2 players, calibration K=200): Alice 1100, Bob 900.
-  // m2 [Bob, Carol, Alice] (3 players, calibration K≈244.95 since everyone has < 3 games):
-  // Bob 1033, Carol 1000, Alice 967.
-  assert.deepEqual(result.ratings, { p1: 967, p2: 1033, p3: 1000, p4: 1000 });
+  // m1 (2 players, boosted K = 100 × 1.2 = 120): Alice 1060, Bob 940.
+  // m2 [Bob, Carol, Alice] (3 players, boosted K ≈ 146.97 since everyone has < 5 games):
+  // Bob 1017, Carol 1000, Alice 983.
+  assert.deepEqual(result.ratings, { p1: 983, p2: 1017, p3: 1000, p4: 1000 });
   assert.deepEqual(order, ['p2', 'p3', 'p4', 'p1']);
   assert.deepEqual(result.ranking.map((r) => r.rank), [1, 2, 3, 4]);
 });
 
 test('backdated match insertion recalculates later matches', () => {
   const ps = { a: { name: 'A', initialElo: 1000 }, b: { name: 'B', initialElo: 1000 } };
-  // Only the February match: both are provisional (< 3 games), so calibration
-  // K = 200. A wins -> 1100 / 900.
+  // Only the February match: both are provisional (< 5 games), so boosted
+  // K = 100 × 1.2 = 120. A wins -> 1060 / 940.
   const only = replay(ps, { m1: { date: '2026-02-01', order: ['a', 'b'], createdAt: 10 } });
-  assert.deepEqual(only.ratings, { a: 1100, b: 900 });
+  assert.deepEqual(only.ratings, { a: 1060, b: 940 });
 
   // Add an earlier January match with the same result: ratings before Feb change.
   const withEarlier = replay(ps, {
     m0: { date: '2026-01-01', order: ['a', 'b'], createdAt: 5 },
     m1: { date: '2026-02-01', order: ['a', 'b'], createdAt: 10 },
   });
-  // Jan (K=200): 1100/900. Feb still calibration (both have 1 game, K=200):
-  // E_a = 1/(1+10^(-200/2000)) = 0.55731 -> x = 200*(1-0.55731) = 88.54 -> delta 89.
-  assert.deepEqual(withEarlier.ratings, { a: 1189, b: 811 });
-  assert.deepEqual(withEarlier.matches.find((m) => m.id === 'm1').participants.map((r) => r.before), [1100, 900]);
+  // Jan (K=120): 1060/940. Feb still boosted (both have 1 game, K=120):
+  // E_a = 1/(1+10^(-120/2000)) = 0.53448 -> x = 120*(1-0.53448) = 55.86 -> delta 56.
+  assert.deepEqual(withEarlier.ratings, { a: 1116, b: 884 });
+  assert.deepEqual(withEarlier.matches.find((m) => m.id === 'm1').participants.map((r) => r.before), [1060, 940]);
 
   // And the reverse: deleting the January match brings ratings back.
   const afterDelete = replay(ps, { m1: { date: '2026-02-01', order: ['a', 'b'], createdAt: 10 } });
-  assert.deepEqual(afterDelete.ratings, { a: 1100, b: 900 });
+  assert.deepEqual(afterDelete.ratings, { a: 1060, b: 940 });
 });
 
 test('ratingsBefore / previewMatch place a new backdated match correctly', () => {
@@ -254,22 +277,23 @@ test('ratingsBefore / previewMatch place a new backdated match correctly', () =>
     m0: { date: '2026-01-01', order: ['a', 'b'], createdAt: 5 },
     m1: { date: '2026-02-01', order: ['a', 'b'], createdAt: 10 },
   };
-  // A new match dated 2026-01-15: only m0 comes before it (calibration K=200 -> 1100/900).
-  assert.deepEqual(ratingsBefore(ps, matches, { date: '2026-01-15' }), { a: 1100, b: 900 });
+  // A new match dated 2026-01-15: only m0 comes before it (boosted K=120 -> 1060/940).
+  assert.deepEqual(ratingsBefore(ps, matches, { date: '2026-01-15' }), { a: 1060, b: 940 });
 
   const preview = previewMatch(ps, matches, '2026-01-15', ['a', 'b']);
   assert.equal(preview.error, undefined);
-  assert.deepEqual(preview.rows.map((r) => r.before), [1100, 900]);
-  assert.deepEqual(preview.rows.map((r) => r.after), [1189, 811]);
-  assert.equal(preview.k, 200);
+  assert.deepEqual(preview.rows.map((r) => r.before), [1060, 940]);
+  assert.deepEqual(preview.rows.map((r) => r.k), [120, 120]);
+  assert.deepEqual(preview.rows.map((r) => r.after), [1116, 884]);
+  assert.equal(preview.k, 100);
   assert.equal(preview.baseK, 100);
   assert.equal(preview.calibration, true);
   assert.equal(preview.laterCount, 1);
 
   // A new match on the same date as m0 sorts after it.
-  assert.deepEqual(ratingsBefore(ps, matches, { date: '2026-01-01' }), { a: 1100, b: 900 });
+  assert.deepEqual(ratingsBefore(ps, matches, { date: '2026-01-01' }), { a: 1060, b: 940 });
   // A new match on the same date as m1 (the latest) sees both m0 and m1.
-  assert.deepEqual(ratingsBefore(ps, matches, { date: '2026-02-01' }), { a: 1189, b: 811 });
+  assert.deepEqual(ratingsBefore(ps, matches, { date: '2026-02-01' }), { a: 1116, b: 884 });
 });
 
 test('previewMatch for an edited match excludes itself and uses its new date', () => {
@@ -279,9 +303,9 @@ test('previewMatch for an edited match excludes itself and uses its new date', (
     m1: { date: '2026-02-01', order: ['a', 'b'], createdAt: 10 },
   };
 
-  // Moving m0 (originally January) to March: m1 now comes before it (1100/900).
+  // Moving m0 (originally January) to March: m1 now comes before it (1060/940).
   const moved = previewMatch(ps, matches, '2026-03-01', ['a', 'b'], { id: 'm0', createdAt: 5 });
-  assert.deepEqual(moved.rows.map((r) => r.before), [1100, 900]);
+  assert.deepEqual(moved.rows.map((r) => r.before), [1060, 940]);
   assert.equal(moved.laterCount, 0);
 
   // Keeping m0 in January: same numbers as when it was first created.
@@ -289,10 +313,11 @@ test('previewMatch for an edited match excludes itself and uses its new date', (
   assert.deepEqual(kept.rows.map((r) => r.before), [1000, 1000]);
   assert.equal(kept.laterCount, 1);
 
-  // Editing m1 in place: m0 comes before it (a=1100, b=900).
+  // Editing m1 in place: m0 comes before it (a=1060, b=940).
   const edited = previewMatch(ps, matches, '2026-02-01', ['b', 'a'], { id: 'm1', createdAt: 10 });
   assert.deepEqual(edited.rows.map((r) => r.id), ['b', 'a']);
-  assert.deepEqual(edited.rows.map((r) => r.before), [900, 1100]);
+  assert.deepEqual(edited.rows.map((r) => r.before), [940, 1060]);
+  assert.deepEqual(edited.rows.map((r) => r.k), [120, 120]);
   assert.equal(edited.laterCount, 0);
 });
 
@@ -334,82 +359,105 @@ test('STARTING_ELO default', () => {
   assert.equal(STARTING_ELO, 1000);
 });
 
-test('provisional status lasts until 3 completed games', () => {
-  assert.equal(PROVISIONAL_GAMES, 3);
-  assert.equal(CALIBRATION_MULTIPLIER, 2);
+test('provisional status lasts until 5 completed games', () => {
+  assert.equal(PROVISIONAL_GAMES, 5);
+  assert.equal(CALIBRATION_MULTIPLIER, 1.2);
   const ps = players('Alice', 'Bob');
-  const m1 = { date: '2026-01-01', order: ['p1', 'p2'], createdAt: 1 };
-  const m2 = { date: '2026-01-02', order: ['p1', 'p2'], createdAt: 2 };
-  const m3 = { date: '2026-01-03', order: ['p1', 'p2'], createdAt: 3 };
+  const matches = {};
+  for (let i = 1; i <= 5; i++) {
+    matches[`m${i}`] = {
+      date: `2026-01-0${i}`,
+      order: ['p1', 'p2'],
+      createdAt: i,
+    };
+  }
 
   const idle = replay(ps, {});
   assert.equal(idle.stats.p1.played, 0);
   assert.equal(idle.stats.p1.provisional, true);
 
-  const afterTwo = replay(ps, { m1, m2 });
-  assert.equal(afterTwo.stats.p1.played, 2);
-  assert.equal(afterTwo.stats.p1.provisional, true);
+  const afterFour = replay(ps, { m1: matches.m1, m2: matches.m2, m3: matches.m3, m4: matches.m4 });
+  assert.equal(afterFour.stats.p1.played, 4);
+  assert.equal(afterFour.stats.p1.provisional, true);
 
-  const afterThree = replay(ps, { m1, m2, m3 });
-  assert.equal(afterThree.stats.p1.played, 3);
-  assert.equal(afterThree.stats.p1.provisional, false);
-  assert.equal(afterThree.stats.p2.provisional, false);
+  const afterFive = replay(ps, matches);
+  assert.equal(afterFive.stats.p1.played, 5);
+  assert.equal(afterFive.stats.p1.provisional, false);
+  assert.equal(afterFive.stats.p2.provisional, false);
 });
 
-test('calibration doubles K for all participants when any provisional player is in the match', () => {
+test('newcomer boost scales only provisional participants own K (×1.2)', () => {
   const ratings = { a: 1000, b: 1000, c: 1000 };
   const baseK = kFactor(3);
   const normal = computeMatchDeltas(ratings, ['a', 'b', 'c']);
   assert.deepEqual(normal.map((r) => r.k), [baseK, baseK, baseK]);
   assert.deepEqual(normal.map((r) => r.delta), [61, 0, -61]);
 
-  // One provisional player (b has 0 games) doubles K for EVERYONE in the match.
-  const calibrated = computeMatchDeltas(ratings, ['a', 'b', 'c'], { a: 3, b: 0, c: 5 });
-  assert.deepEqual(calibrated.map((r) => r.k), [baseK * 2, baseK * 2, baseK * 2]);
-  assert.deepEqual(calibrated.map((r) => r.delta), [122, 0, -122]);
-  assert.equal(calibrated.reduce((sum, row) => sum + row.delta, 0), 0);
+  // b has 0 games (boosted K); a (5 games) and c (7 games) are regular.
+  // b wins: +73; c loses: -61; +12 Elo created (accepted drift).
+  const mixed = computeMatchDeltas(ratings, ['b', 'a', 'c'], { a: 5, b: 0, c: 7 });
+  assert.deepEqual(mixed.map((r) => r.id), ['b', 'a', 'c']);
+  assert.deepEqual(mixed.map((r) => r.k), [baseK * CALIBRATION_MULTIPLIER, baseK, baseK]);
+  assert.deepEqual(mixed.map((r) => r.delta), [73, 0, -61]);
+  assert.equal(mixed.reduce((sum, row) => sum + row.delta, 0), 12);
 
-  // Two games is still provisional -> calibration; three games -> normal K.
-  assert.deepEqual(computeMatchDeltas(ratings, ['a', 'b', 'c'], { a: 3, b: 3, c: 2 }).map((r) => r.k), [baseK * 2, baseK * 2, baseK * 2]);
-  assert.deepEqual(computeMatchDeltas(ratings, ['a', 'b', 'c'], { a: 3, b: 3, c: 3 }).map((r) => r.k), [baseK, baseK, baseK]);
+  // Four prior games is still provisional -> boosted; five games -> normal K.
+  assert.deepEqual(
+    computeMatchDeltas(ratings, ['a', 'b', 'c'], { a: 5, b: 5, c: 4 }).map((r) => r.k),
+    [baseK, baseK, baseK * CALIBRATION_MULTIPLIER],
+  );
+  assert.deepEqual(
+    computeMatchDeltas(ratings, ['a', 'b', 'c'], { a: 5, b: 5, c: 5 }).map((r) => r.k),
+    [baseK, baseK, baseK],
+  );
 });
 
-test('replay turns calibration off once every participant has 3 prior games', () => {
+test('replay boosts only provisional participants until everyone has 5 prior games', () => {
   const ps = players('A', 'B', 'C');
   const pair = (date, hour) => ({ date, order: ['p1', 'p2'], createdAt: hour });
   const matches = {
     m1: pair('2026-01-01', 1),
     m2: pair('2026-01-02', 2),
     m3: pair('2026-01-03', 3),
-    // A and B are ranked (3 games each), C is still provisional -> boosted for all.
-    m4: { date: '2026-01-04', order: ['p1', 'p2', 'p3'], createdAt: 4 },
-    // Only ranked players -> normal K again.
+    m4: pair('2026-01-04', 4),
     m5: pair('2026-01-05', 5),
+    // A and B are ranked (5 games each), C is still provisional (0 games):
+    // only C uses the ×1.2 K.
+    m6: { date: '2026-01-06', order: ['p1', 'p2', 'p3'], createdAt: 6 },
+    // Only ranked players -> normal K again.
+    m7: pair('2026-01-07', 7),
   };
   const result = replay(ps, matches);
   const m1 = result.matches.find((m) => m.id === 'm1');
-  const m4 = result.matches.find((m) => m.id === 'm4');
-  const m5 = result.matches.find((m) => m.id === 'm5');
+  const m6 = result.matches.find((m) => m.id === 'm6');
+  const m7 = result.matches.find((m) => m.id === 'm7');
+  const baseK = kFactor(3);
 
-  assert.equal(m1.k, 200);
+  assert.equal(m1.k, 100);
   assert.equal(m1.baseK, 100);
   assert.equal(m1.calibration, true);
+  assert.deepEqual(m1.participants.map((row) => row.k), [120, 120]);
+  assert.deepEqual(m1.participants.map((row) => row.delta), [60, -60]);
 
-  assert.equal(m4.k, kFactor(3) * CALIBRATION_MULTIPLIER); // 3 players, ×2
-  assert.equal(m4.baseK, kFactor(3));
-  assert.equal(m4.calibration, true);
-  assert.ok(m4.participants.every((row) => row.k === m4.k));
-  assert.deepEqual(m4.participants.map((row) => row.delta), [95, 28, -123]);
-  assert.equal(m4.participants.reduce((sum, row) => sum + row.delta, 0), 0);
+  assert.equal(m6.k, baseK);
+  assert.equal(m6.baseK, baseK);
+  assert.equal(m6.calibration, true);
+  assert.deepEqual(m6.participants.map((row) => row.k), [baseK, baseK, baseK * CALIBRATION_MULTIPLIER]);
+  assert.deepEqual(m6.participants.map((row) => row.delta), [48, 14, -74]);
+  assert.deepEqual(m6.participants.map((row) => row.before), [1262, 738, 1000]);
+  assert.deepEqual(m6.participants.map((row) => row.after), [1310, 752, 926]);
+  assert.equal(m6.participants.reduce((sum, row) => sum + row.delta, 0), -12);
 
-  assert.equal(m5.k, 100);
-  assert.equal(m5.baseK, 100);
-  assert.equal(m5.calibration, false);
-  assert.ok(m5.participants.every((row) => row.k === 100));
-  assert.deepEqual(m5.participants.map((row) => row.delta), [33, -33]);
+  assert.equal(m7.k, 100);
+  assert.equal(m7.baseK, 100);
+  assert.equal(m7.calibration, false);
+  assert.deepEqual(m7.participants.map((row) => row.k), [100, 100]);
+  assert.deepEqual(m7.participants.map((row) => row.delta), [34, -34]);
+  assert.deepEqual(m7.participants.map((row) => row.before), [1310, 752]);
+  assert.deepEqual(m7.participants.map((row) => row.after), [1344, 718]);
 });
 
-test('calibrated tournaments are still strictly zero-sum for 2-9 players (randomised)', () => {
+test('newcomer-boosted tournaments use per-player K and round to nearest total (randomised)', () => {
   let seed = 0x12345678;
   const rand = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -419,15 +467,15 @@ test('calibrated tournaments are still strictly zero-sum for 2-9 players (random
   };
 
   for (let n = 2; n <= 9; n++) {
+    const baseK = kFactor(n);
     for (let round = 0; round < 100; round++) {
       const order = Array.from({ length: n }, (_, i) => `p${i}`);
       const ratings = Object.fromEntries(order.map((id) => [id, 700 + Math.floor(rand() * 700)]));
-      const gamesPlayed = Object.fromEntries(order.map((id) => [id, Math.floor(rand() * 6)]));
-      // Make sure calibration is active in half the rounds, inactive in the other half.
-      const wantCalibration = round % 2 === 0;
-      if (wantCalibration) {
-        gamesPlayed[order[0]] = Math.floor(rand() * PROVISIONAL_GAMES);
-      } else {
+      const gamesPlayed = Object.fromEntries(order.map((id) => [id, Math.floor(rand() * 8)]));
+      // Make sure the first round has a newcomer, the second is all regulars,
+      // and later rounds mix them freely.
+      if (round === 0) gamesPlayed[order[0]] = Math.floor(rand() * PROVISIONAL_GAMES);
+      if (round === 1) {
         for (const id of order) gamesPlayed[id] = PROVISIONAL_GAMES + Math.floor(rand() * 10);
       }
       for (let i = order.length - 1; i > 0; i--) {
@@ -435,11 +483,19 @@ test('calibrated tournaments are still strictly zero-sum for 2-9 players (random
         [order[i], order[j]] = [order[j], order[i]];
       }
       const rows = computeMatchDeltas(ratings, order, gamesPlayed);
-      const expectedK = kFactor(n) * (wantCalibration ? CALIBRATION_MULTIPLIER : 1);
-      assert.ok(rows.every((row) => row.k === expectedK));
+      for (const row of rows) {
+        const multiplier = gamesPlayed[row.id] < PROVISIONAL_GAMES ? CALIBRATION_MULTIPLIER : 1;
+        assert.equal(row.k, baseK * multiplier);
+      }
+      const exacts = rows.map((row) => row.k * (row.score - row.expected));
+      const roundedTotal = Math.round(exacts.reduce((sum, value) => sum + value, 0)) || 0;
+      assert.equal(
+        rows.reduce((sum, row) => sum + row.delta, 0),
+        roundedTotal,
+        `n=${n} round=${round}`,
+      );
       const beforeSum = order.reduce((sum, id) => sum + ratings[id], 0);
-      assert.equal(rows.reduce((sum, row) => sum + row.delta, 0), 0, `n=${n} round=${round}`);
-      assert.equal(rows.reduce((sum, row) => sum + row.after, 0), beforeSum);
+      assert.equal(rows.reduce((sum, row) => sum + row.after, 0), beforeSum + roundedTotal);
       for (const row of rows) {
         assert.ok(Number.isInteger(row.delta));
         assert.ok(Number.isInteger(row.after));
@@ -451,67 +507,83 @@ test('calibrated tournaments are still strictly zero-sum for 2-9 players (random
   }
 });
 
-test('previewMatch reports effective K, base K and calibration flag', () => {
+test('previewMatch reports base K, newcomer boost flag and per-row K', () => {
   const ps = players('A', 'B', 'C');
+  const pair = (date, hour) => ({ date, order: ['p1', 'p2'], createdAt: hour });
   const matches = {
-    m1: { date: '2026-01-01', order: ['p1', 'p2'], createdAt: 1 },
-    m2: { date: '2026-01-02', order: ['p1', 'p2'], createdAt: 2 },
-    m3: { date: '2026-01-03', order: ['p1', 'p2'], createdAt: 3 },
+    m1: pair('2026-01-01', 1),
+    m2: pair('2026-01-02', 2),
+    m3: pair('2026-01-03', 3),
+    m4: pair('2026-01-04', 4),
+    m5: pair('2026-01-05', 5),
   };
+  const baseK = kFactor(3);
 
-  // A and B have 3 games each -> normal K for a 2-player match.
-  const normal = previewMatch(ps, matches, '2026-01-04', ['p1', 'p2']);
+  // A and B have 5 games each -> normal K for a 2-player match.
+  const normal = previewMatch(ps, matches, '2026-01-06', ['p1', 'p2']);
   assert.equal(normal.k, 100);
   assert.equal(normal.baseK, 100);
   assert.equal(normal.calibration, false);
-  assert.ok(normal.rows.every((row) => row.k === 100));
+  assert.deepEqual(normal.rows.map((r) => r.k), [100, 100]);
+  assert.deepEqual(normal.rows.map((r) => r.before), [1262, 738]);
+  assert.deepEqual(normal.rows.map((r) => r.delta), [35, -35]);
+  assert.deepEqual(normal.rows.map((r) => r.after), [1297, 703]);
 
-  // Adding C (0 games, provisional) doubles K for all three participants.
-  const boosted = previewMatch(ps, matches, '2026-01-04', ['p1', 'p2', 'p3']);
-  assert.equal(boosted.k, kFactor(3) * CALIBRATION_MULTIPLIER);
-  assert.equal(boosted.baseK, kFactor(3));
+  // Adding C (0 games, provisional): only C gets boosted K ×1.2.
+  const boosted = previewMatch(ps, matches, '2026-01-06', ['p1', 'p2', 'p3']);
+  assert.equal(boosted.k, baseK);
+  assert.equal(boosted.baseK, baseK);
   assert.equal(boosted.calibration, true);
-  assert.ok(boosted.rows.every((row) => row.k === boosted.k));
-  assert.equal(boosted.rows.reduce((sum, row) => sum + row.delta, 0), 0);
+  assert.deepEqual(boosted.rows.map((r) => r.k), [baseK, baseK, baseK * CALIBRATION_MULTIPLIER]);
+  assert.deepEqual(boosted.rows.map((r) => r.delta), [48, 14, -74]);
+  assert.deepEqual(boosted.rows.map((r) => r.before), [1262, 738, 1000]);
+  assert.deepEqual(boosted.rows.map((r) => r.after), [1310, 752, 926]);
+  assert.equal(boosted.rows.reduce((sum, row) => sum + row.delta, 0), -12);
 });
 
-test('backdated matches can flip a later match into or out of calibration', () => {
+test('backdated matches can flip a later match into or out of newcomer boost', () => {
   const ps = {
     a: { name: 'A', initialElo: 1000 },
     b: { name: 'B', initialElo: 1000 },
     c: { name: 'C', initialElo: 1000 },
     d: { name: 'D', initialElo: 1000 },
   };
+  const ab = (date, hour) => ({ date, order: ['a', 'b'], createdAt: hour });
   const matches = {
-    m1: { date: '2026-01-01', order: ['a', 'b'], createdAt: 1 },
-    m2: { date: '2026-01-02', order: ['a', 'b'], createdAt: 2 },
-    m3: { date: '2026-01-03', order: ['a', 'b'], createdAt: 3 },
-    // A and B have 3 games, C has 0 -> calibration for everyone (k = 2 * baseK).
-    m4: { date: '2026-02-01', order: ['a', 'b', 'c'], createdAt: 4 },
+    m1: ab('2026-01-01', 1),
+    m2: ab('2026-01-02', 2),
+    m3: ab('2026-01-03', 3),
+    m4: ab('2026-01-04', 4),
+    m5: ab('2026-01-05', 5),
+    // A and B have 5 games; C has 0 -> only C uses the boosted K.
+    m6: { date: '2026-02-01', order: ['a', 'b', 'c'], createdAt: 6 },
   };
+  const baseK = kFactor(3);
 
   const before = replay(ps, matches);
-  const m4Before = before.matches.find((m) => m.id === 'm4');
-  assert.equal(m4Before.calibration, true);
-  assert.equal(m4Before.k, kFactor(3) * CALIBRATION_MULTIPLIER);
-  assert.deepEqual(m4Before.participants.map((row) => row.delta), [95, 28, -123]);
+  const m6Before = before.matches.find((m) => m.id === 'm6');
+  assert.equal(m6Before.k, baseK);
+  assert.equal(m6Before.baseK, baseK);
+  assert.equal(m6Before.calibration, true);
+  assert.deepEqual(m6Before.participants.map((row) => row.k), [baseK, baseK, baseK * CALIBRATION_MULTIPLIER]);
+  assert.deepEqual(m6Before.participants.map((row) => row.delta), [48, 14, -74]);
   assert.equal(before.stats.c.played, 1);
   assert.equal(before.stats.c.provisional, true);
 
-  // Insert 3 earlier matches for C (against D) before February: C now has 3
-  // prior games at m4, so m4 becomes a normal K match (base K for 3 players).
-  const withEarlier = replay(ps, {
-    ...matches,
-    c1: { date: '2025-12-01', order: ['c', 'd'], createdAt: 0 },
-    c2: { date: '2025-12-02', order: ['c', 'd'], createdAt: 0 },
-    c3: { date: '2025-12-03', order: ['c', 'd'], createdAt: 0 },
-  });
-  const m4After = withEarlier.matches.find((m) => m.id === 'm4');
-  assert.equal(m4After.calibration, false);
-  assert.equal(m4After.k, kFactor(3));
-  assert.equal(m4After.baseK, kFactor(3));
-  assert.ok(m4After.participants.every((row) => row.k === kFactor(3)));
-  assert.deepEqual(m4After.participants.map((row) => row.delta), [52, 18, -70]);
-  assert.equal(m4After.participants.reduce((sum, row) => sum + row.delta, 0), 0);
+  // Insert 5 earlier matches for C (against D) before February: C now has 5
+  // prior games at m6, so m6 has no newcomers and uses base K for everyone.
+  const earlier = {};
+  for (let i = 1; i <= 5; i++) {
+    earlier[`c${i}`] = { date: `2025-12-0${i}`, order: ['c', 'd'], createdAt: 0 };
+  }
+  const withEarlier = replay(ps, { ...matches, ...earlier });
+  const m6After = withEarlier.matches.find((m) => m.id === 'm6');
+  assert.equal(m6After.calibration, false);
+  assert.equal(m6After.k, baseK);
+  assert.equal(m6After.baseK, baseK);
+  assert.ok(m6After.participants.every((row) => row.k === baseK));
+  assert.deepEqual(m6After.participants.map((row) => row.delta), [52, 18, -70]);
+  assert.equal(m6After.participants.reduce((sum, row) => sum + row.delta, 0), 0);
   assert.equal(withEarlier.stats.c.provisional, false);
+  assert.equal(withEarlier.stats.c.played, 6);
 });

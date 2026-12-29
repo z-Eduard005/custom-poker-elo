@@ -18,6 +18,9 @@ export async function createDemoBackend() {
       m2: { date: '2026-11-13', order: ['p3', 'p1', 'p4', 'p2'], createdAt: base + 102 },
       m3: { date: '2026-11-20', order: ['p2', 'p4', 'p1', 'p3'], createdAt: base + 103 },
       m4: { date: '2026-11-27', order: ['p1', 'p3', 'p2'], createdAt: base + 104 },
+      m5: { date: '2026-12-04', order: ['p1', 'p2', 'p3'], createdAt: base + 105 },
+      // Mixed match: Alice/Bob are ranked (5 prior games), Dave is provisional.
+      m6: { date: '2026-12-11', order: ['p1', 'p2', 'p4'], createdAt: base + 106 },
     },
   };
 
