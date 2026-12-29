@@ -449,9 +449,10 @@ function updateMatchPreview() {
   if (saveBtn) saveBtn.disabled = false;
 
   const n = formState.order.length;
+  const formatK = (value) => String(Number(value.toFixed(2)));
   const kLabel = result.calibration
-    ? `K = ${result.k} (×${CALIBRATION_MULTIPLIER} calibration) for ${n} players`
-    : `K = ${result.k} for ${n} players`;
+    ? `K = ${formatK(result.k)} (×${CALIBRATION_MULTIPLIER} calibration) for ${n} players`
+    : `K = ${formatK(result.k)} for ${n} players`;
   previewEl.innerHTML = `
     <div class="preview-head">
       <span class="preview-title">Projected result</span>

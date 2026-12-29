@@ -7,15 +7,25 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
 
-The Elo formula is the original one, with zero-sum Largest Remainder rounding:
+The Elo formula uses a variance-stabilized K factor with zero-sum Largest Remainder rounding:
 
 ```
-K = { 2: 10, 3: 12, 4: 15, 5: 18, 6: 20, 7: 22, 8: 24, 9: 25 }[playerCount]
+K_COEFFICIENT = 87
+K(n) = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // n = playerCount, 2..9
 S = (n - 1 - i) / (n - 1)                 // i = finishing index, 0 = 1st place
 E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / 400))
 x = K * (S - E)                           // exact, unrounded change
 delta = Largest Remainder rounding of x
 ```
+
+For equal players the normalized rank score `S` has variance `(n + 1) / (12 * (n - 1))`.
+Scaling `K` by `1 / sd(S)` keeps the typical rating swing statistically comparable across table
+sizes: `K(n) = c * sqrt(3 * (n - 1) / (n + 1))`. It grows sublinearly with field size and
+saturates: 2 players = 87, 3 ≈ 106.55, 4 ≈ 116.72, 5 ≈ 123.04, 6 ≈ 127.35, 7 = 130.5,
+8 ≈ 132.89, 9 ≈ 134.78. With `K_COEFFICIENT = 87`, a heads-up player starting at 1000 who faces
+an equal-rated opponent in each game (`E = 0.5` every game) and wins 20 straight reaches ~2009 Elo:
+3 calibrated wins at `K = 174` (+87 each) plus 17 normal wins at `K = 87` (+43.5 exact, rounded
+to +44 each by Largest Remainder) is +1009 total.
 
 Changes are never rounded independently (`Math.round`). Each exact change is floored, then the
 points still missing to reach a zero sum are handed out (+1 each) to the players with the largest
@@ -36,13 +46,15 @@ derived by replaying matches in chronological order (`date`, then creation time,
   *before* that match in the chronological replay), the whole match uses
   `K = baseK × CALIBRATION_MULTIPLIER` (`CALIBRATION_MULTIPLIER = 2`) for **all** participants.
   No provisional player in the match means the normal K.
-- Only K is scaled: `S`, expected score `E` and the K table are unchanged. Because every participant
-  in that match shares the same scaled K, the exact changes still sum to zero and Largest Remainder
-  rounding still produces integer deltas summing to exactly `0`.
-- Both values live at the top of `js/elo.js`. Because this is evaluated during replay, adding,
-  editing or deleting matches (including backdated ones) recalculates which matches were
-  calibrated. The match history marks calibrated matches with a `K ×2` badge and the add-match
-  preview shows the effective K.
+- Only K is scaled: `S`, expected score `E` and the variance-stabilized base K formula are
+  unchanged. Because every participant in that match shares the same scaled K, the exact changes
+  still sum to zero and Largest Remainder rounding still produces integer deltas summing to
+  exactly `0`.
+- `PROVISIONAL_GAMES`, `CALIBRATION_MULTIPLIER` and `K_COEFFICIENT` live at the top of
+  `js/elo.js`. Because calibration is evaluated during replay, adding, editing or deleting matches
+  (including backdated ones) recalculates which matches were calibrated. The match history marks
+  calibrated matches with a `K ×2` badge and the add-match preview shows the effective K (formatted
+  to at most 2 decimal places; the engine keeps the exact value).
 
 ---
 
@@ -278,10 +290,11 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` (26 tests covering K factors, expected
-score, Largest Remainder / zero-sum rounding across 2–9 players, provisional status, calibration
-K (including zero-sum with calibration and backdated flips), ordering/tie-breaks, backdated
-insertion, edits, validation, custom starting Elo and defensive handling of corrupted matches).
+Runs the Node built-in test runner against `js/elo.js` (27 tests covering the variance-stabilized
+K formula and coefficient (including the 20-win heads-up target), expected score, Largest
+Remainder / zero-sum rounding across 2–9 players, provisional status, calibration K (including
+zero-sum with calibration and backdated flips), ordering/tie-breaks, backdated insertion, edits,
+validation, custom starting Elo and defensive handling of corrupted matches).
 
 ---
 
@@ -294,7 +307,7 @@ server.js               Local zero-dependency server: static files + /js/config.
 scripts/build.js        Build script for static hosting: copies app to dist/, generates dist/js/config.js
 netlify.toml            Netlify config: build command, publish dir, no-store for config.js
 js/
-  elo.js                Pure Elo engine: computeMatchDeltas, largestRemainderRound, replay, ratingsBefore, previewMatch, provisional/calibration constants
+  elo.js                Pure Elo engine: computeMatchDeltas, kFactor, largestRemainderRound, replay, ratingsBefore, previewMatch, K/provisional/calibration constants
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1

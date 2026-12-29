@@ -1,11 +1,19 @@
 // Pure Elo engine for the poker tracker. No DOM or Firebase dependencies.
 //
-// Core formula is the same as the original elo.js script:
-//   K = { 2:10, 3:12, 4:15, 5:18, 6:20, 7:22, 8:24, 9:25 }[n]
+// Core formula:
+//   K = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // variance-stabilized by field size
 //   S = (n - 1 - i) / (n - 1)
 //   E = average over opponents of 1 / (1 + 10 ** ((op - me) / 400))
 //   x = K * (S - E)                         // exact, unrounded change
 //   d = Largest Remainder rounding of x     // integer changes summing to exactly 0
+//
+// K scaling: for equal players the normalized rank score S has variance
+// (n + 1) / (12 * (n - 1)). Setting K proportional to 1 / sd(S) keeps the
+// typical rating swing statistically comparable across table sizes:
+//   K(n) = c * sqrt(3 * (n - 1) / (n + 1))
+// With c = 87 a heads-up player winning 20 games in a row against an opponent
+// who always matches their rating reaches ~2000 Elo (3 calibrated wins at
+// K = 174 plus 17 normal wins at K = 87, with E = 0.5 every game).
 //
 // Largest Remainder rounding: floor every exact change, then hand out the
 // remaining points needed to reach a zero sum to the largest fractional
@@ -30,14 +38,15 @@ export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 9;
 export const PROVISIONAL_GAMES = 3;
 export const CALIBRATION_MULTIPLIER = 2;
+export const K_COEFFICIENT = 87;
 
-const K_BY_PLAYERS = { 2: 10, 3: 12, 4: 15, 5: 18, 6: 20, 7: 22, 8: 24, 9: 25 };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function kFactor(playerCount) {
-  const k = K_BY_PLAYERS[playerCount];
-  if (!k) throw new Error(`Player count must be between ${MIN_PLAYERS} and ${MAX_PLAYERS}.`);
-  return k;
+  if (!Number.isInteger(playerCount) || playerCount < MIN_PLAYERS || playerCount > MAX_PLAYERS) {
+    throw new Error(`Player count must be between ${MIN_PLAYERS} and ${MAX_PLAYERS}.`);
+  }
+  return K_COEFFICIENT * Math.sqrt((3 * (playerCount - 1)) / (playerCount + 1));
 }
 
 export function isValidDate(value) {
