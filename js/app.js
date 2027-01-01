@@ -7,6 +7,7 @@ import {
   isValidDate,
   previewMatch,
   replay,
+  validatePlaces,
 } from './elo.js';
 
 const appEl = document.getElementById('app');
@@ -28,7 +29,7 @@ const state = {
   selectedPlayerId: null,
   editingPlayerId: null,
   editMatchId: null,
-  matchForm: null, // { date: 'YYYY-MM-DD', order: [playerId, ...] }
+  matchForm: null, // { date: 'YYYY-MM-DD', order: [playerId, ...], ties: [boolean, ...] }
   dataUnsub: null,
 };
 
@@ -70,6 +71,14 @@ function ordinal(n) {
     default:
       return `${n}th`;
   }
+}
+
+function placeText(place, tied) {
+  return tied ? `${ordinal(place)} (tied)` : ordinal(place);
+}
+
+function placeShort(place, tied) {
+  return tied ? `T${place}` : String(place);
 }
 
 function signed(n) {
@@ -236,7 +245,30 @@ function resetMatchForm() {
 
 function ensureMatchForm() {
   if (state.matchForm) return;
-  state.matchForm = { date: todayLocal(), order: ['', ''] };
+  state.matchForm = { date: todayLocal(), order: ['', ''], ties: [false, false] };
+}
+
+// Convert per-row tie flags (row i tied with the previous row) into competition
+// places: [false, true, false, false, false] for 5 players -> [1, 2, 2, 4, 5].
+function placesFromTies(ties, count) {
+  const places = [];
+  for (let i = 0; i < count; i++) {
+    places.push(i > 0 && ties?.[i] ? places[i - 1] : i + 1);
+  }
+  return places;
+}
+
+function tiesFromPlaces(places, count) {
+  const ties = new Array(count).fill(false);
+  if (Array.isArray(places)) {
+    for (let i = 1; i < count; i++) ties[i] = places[i] === places[i - 1];
+  }
+  return ties;
+}
+
+function isTiedPlaceByArray(places, index) {
+  return (index > 0 && places[index] === places[index - 1]) ||
+    (index < places.length - 1 && places[index] === places[index + 1]);
 }
 
 function syncMatchFormFromDom() {
@@ -248,6 +280,13 @@ function syncMatchFormFromDom() {
   formEl.querySelectorAll('.place-select').forEach((select, index) => {
     state.matchForm.order[index] = select.value;
   });
+  if (!Array.isArray(state.matchForm.ties)) state.matchForm.ties = [];
+  formEl.querySelectorAll('.tie-checkbox').forEach((checkbox) => {
+    state.matchForm.ties[Number(checkbox.dataset.index)] = checkbox.checked;
+  });
+  // 1st place is always unique; ties are only allowed from 2nd place downward.
+  state.matchForm.ties[0] = false;
+  if (state.matchForm.ties.length > 1) state.matchForm.ties[1] = false;
 }
 
 function goStats() {
@@ -404,9 +443,18 @@ function startEditMatch(id) {
     showToast('This match is corrupted and cannot be edited.', 'error');
     return;
   }
+  const storedPlaces = match.places == null ? null : match.places;
+  if (storedPlaces && validatePlaces(storedPlaces, order.length)) {
+    showToast('This match is corrupted and cannot be edited.', 'error');
+    return;
+  }
   state.editingPlayerId = null;
   state.editMatchId = id;
-  state.matchForm = { date: typeof match.date === 'string' ? match.date : todayLocal(), order: [...order] };
+  state.matchForm = {
+    date: typeof match.date === 'string' ? match.date : todayLocal(),
+    order: [...order],
+    ties: tiesFromPlaces(storedPlaces, order.length),
+  };
   if (location.hash === '#add') {
     state.tab = 'add';
     render();
@@ -421,6 +469,20 @@ function editMatchFromState() {
   const match = state.data.matches[id];
   if (!match) return null;
   return { id, createdAt: Number(match.createdAt) || 0 };
+}
+
+function updatePlaceRowLabels(formEl, places) {
+  formEl.querySelectorAll('.place-row').forEach((rowEl, index) => {
+    const place = places[index];
+    const tied = isTiedPlaceByArray(places, index);
+    const label = rowEl.querySelector('.place-label');
+    if (label) {
+      label.textContent = tied ? `T${place}` : ordinal(place);
+      label.title = tied ? `${ordinal(place)} (tied)` : ordinal(place);
+      label.classList.toggle('tied', tied);
+    }
+    rowEl.classList.toggle('is-tied', tied);
+  });
 }
 
 function updateMatchPreview() {
@@ -440,7 +502,18 @@ function updateMatchPreview() {
     select.classList.toggle('invalid', Boolean(value) && counts[value] > 1);
   });
 
-  const result = previewMatch(state.data.players, state.data.matches, formState.date, formState.order, editMatchFromState());
+  const n = formState.order.length;
+  const places = placesFromTies(formState.ties, n);
+  updatePlaceRowLabels(formEl, places);
+
+  const result = previewMatch(
+    state.data.players,
+    state.data.matches,
+    formState.date,
+    formState.order,
+    editMatchFromState(),
+    places,
+  );
   if (result.error) {
     previewEl.innerHTML = `<p class="preview-empty">${esc(result.error)}</p>`;
     if (saveBtn) saveBtn.disabled = true;
@@ -448,7 +521,6 @@ function updateMatchPreview() {
   }
   if (saveBtn) saveBtn.disabled = false;
 
-  const n = formState.order.length;
   const formatK = (value) => String(Number(value.toFixed(2)));
   const boostedK = result.baseK * CALIBRATION_MULTIPLIER;
   const kLabel = result.calibration
@@ -474,7 +546,7 @@ function updateMatchPreview() {
           ${result.rows
             .map(
               (row) => `<tr>
-                <td class="num">${row.place}</td>
+                <td class="num${row.tied ? ' tied-place' : ''}">${esc(placeText(row.place, row.tied))}</td>
                 <td class="player-cell">${esc(playerName(row.id))}${
                   row.k > result.baseK
                     ? ` <span class="tag tag-accent" title="Newcomer boost: K ×${CALIBRATION_MULTIPLIER}">×${CALIBRATION_MULTIPLIER}</span>`
@@ -507,6 +579,7 @@ function handleAddPlace() {
   syncMatchFormFromDom();
   if (!state.matchForm || state.matchForm.order.length >= MAX_PLAYERS) return;
   state.matchForm.order.push('');
+  state.matchForm.ties.push(false);
   render();
   document.getElementById(`place-${state.matchForm.order.length - 1}`)?.focus();
 }
@@ -514,7 +587,13 @@ function handleAddPlace() {
 function handleRemovePlace(index) {
   syncMatchFormFromDom();
   if (!state.matchForm || state.matchForm.order.length <= MIN_PLAYERS) return;
+  const count = state.matchForm.order.length;
+  const places = placesFromTies(state.matchForm.ties, count);
   state.matchForm.order.splice(index, 1);
+  const remainingPlaces = places.filter((_, i) => i !== index);
+  state.matchForm.ties = remainingPlaces.map((place, i) => i > 0 && place === remainingPlaces[i - 1]);
+  state.matchForm.ties[0] = false;
+  if (state.matchForm.ties.length > 1) state.matchForm.ties[1] = false;
   render();
   const nextIndex = Math.min(index, state.matchForm.order.length - 1);
   document.getElementById(`place-${nextIndex}`)?.focus();
@@ -525,7 +604,16 @@ async function handleMatchSubmit(form) {
   const formState = state.matchForm;
   if (!formState) return;
   const editId = state.editMatchId;
-  const result = previewMatch(state.data.players, state.data.matches, formState.date, formState.order, editMatchFromState());
+  const places = placesFromTies(formState.ties, formState.order.length);
+  const hasTies = places.some((place, i) => i > 0 && place === places[i - 1]);
+  const result = previewMatch(
+    state.data.players,
+    state.data.matches,
+    formState.date,
+    formState.order,
+    editMatchFromState(),
+    places,
+  );
   if (result.error) {
     showToast(result.error, 'error');
     return;
@@ -537,10 +625,19 @@ async function handleMatchSubmit(form) {
     saveBtn.textContent = 'Saving…';
   }
   try {
+    const savedPlaces = hasTies ? places : null;
     if (editId) {
-      await state.backend.updateMatch(editId, { date: formState.date, order: [...formState.order] });
+      await state.backend.updateMatch(editId, {
+        date: formState.date,
+        order: [...formState.order],
+        places: savedPlaces,
+      });
     } else {
-      await state.backend.addMatch({ date: formState.date, order: [...formState.order] });
+      await state.backend.addMatch({
+        date: formState.date,
+        order: [...formState.order],
+        places: savedPlaces,
+      });
     }
     resetMatchForm();
     showToast(editId ? 'Match updated — ratings recalculated' : 'Match saved', 'success');
@@ -825,7 +922,7 @@ function renderPlayerDetail(id) {
                .map(
                  (h) => `<li class="log-item">
                    <span class="log-date">${formatDate(h.date)}</span>
-                   <span class="log-place muted">${ordinal(h.place)} of ${h.playerCount}</span>
+                   <span class="log-place muted">${esc(placeText(h.place, h.tied))} of ${h.playerCount}</span>
                    <span class="log-change ${deltaClass(h.delta)}">${signed(h.delta)}</span>
                    <span class="log-after">→ ${h.after}</span>
                  </li>`,
@@ -872,7 +969,7 @@ function renderHistory() {
                   ${match.participants
                     .map(
                       (row) => `<tr>
-                        <td class="num place-col">${row.place}</td>
+                        <td class="num place-col${row.tied ? ' tied-place' : ''}" title="${esc(placeText(row.place, row.tied))}">${esc(placeShort(row.place, row.tied))}</td>
                         <td class="player-cell">${esc(playerName(row.id))}${
                           row.k > match.baseK
                             ? ` <span class="tag tag-accent" title="Newcomer boost: K ×${CALIBRATION_MULTIPLIER}">×${CALIBRATION_MULTIPLIER}</span>`
@@ -1122,7 +1219,7 @@ function renderPlayers() {
     </section>`;
 }
 
-function renderPlaceRow(index, selectedId, count, available) {
+function renderPlaceRow(index, selectedId, count, available, place, tied, tieChecked) {
   const options = available
     .map(
       ([id, player]) =>
@@ -1130,13 +1227,25 @@ function renderPlaceRow(index, selectedId, count, available) {
     )
     .join('');
   const removeDisabled = count <= MIN_PLAYERS ? ' disabled' : '';
-  return `<div class="place-row">
-      <label class="place-label" for="place-${index}">${ordinal(index + 1)}</label>
-      <select id="place-${index}" class="place-select" data-index="${index}">
-        <option value="">Select player…</option>
-        ${options}
-      </select>
-      <button type="button" class="icon-btn" data-action="remove-place" data-index="${index}" aria-label="Remove ${ordinal(index + 1)} place" title="Remove place"${removeDisabled}>×</button>
+  const placeTitle = tied ? `${ordinal(place)} (tied)` : ordinal(place);
+  const tieToggle =
+    index > 1
+      ? `<label class="tie-toggle"><input type="checkbox" class="tie-checkbox" data-index="${index}"${
+          tieChecked ? ' checked' : ''
+        } /><span>Tie with previous place</span></label>`
+      : '';
+  return `<div class="place-row${tied ? ' is-tied' : ''}">
+      <label class="place-label${tied ? ' tied' : ''}" for="place-${index}" title="${esc(placeTitle)}">${
+        tied ? `T${place}` : ordinal(place)
+      }</label>
+      <div class="place-main">
+        <select id="place-${index}" class="place-select" data-index="${index}">
+          <option value="">Select player…</option>
+          ${options}
+        </select>
+        ${tieToggle}
+      </div>
+      <button type="button" class="icon-btn" data-action="remove-place" data-index="${index}" aria-label="Remove ${ordinal(place)} place" title="Remove place"${removeDisabled}>×</button>
     </div>`;
 }
 
@@ -1174,11 +1283,26 @@ function renderAddMatch() {
         <input id="match-date" name="date" type="date" value="${esc(formState.date)}" required />
       </div>
       <div class="places" id="place-rows">
-        ${formState.order.map((pid, idx) => renderPlaceRow(idx, pid, formState.order.length, available)).join('')}
+        ${(() => {
+          const places = placesFromTies(formState.ties, formState.order.length);
+          return formState.order
+            .map((pid, idx) =>
+              renderPlaceRow(
+                idx,
+                pid,
+                formState.order.length,
+                available,
+                places[idx],
+                isTiedPlaceByArray(places, idx),
+                Boolean(formState.ties?.[idx]),
+              ),
+            )
+            .join('');
+        })()}
       </div>
       <div class="places-actions">
         <button type="button" class="btn btn-secondary btn-sm" data-action="add-place" ${formState.order.length >= MAX_PLAYERS ? 'disabled' : ''}>+ Add player</button>
-        <span class="hint">${MIN_PLAYERS}–${MAX_PLAYERS} players. Add one place per participant.</span>
+        <span class="hint">${MIN_PLAYERS}–${MAX_PLAYERS} players. Add one place per participant; tick “Tie with previous place” when players share a place.</span>
       </div>
       <div id="match-preview" class="preview" aria-live="polite"></div>
       <div class="form-actions">
@@ -1203,6 +1327,7 @@ function renderAbout() {
           <h3 class="subhead">How it works</h3>
           <ul class="about-list">
             <li>Each match has <strong>2–9 players</strong>; finishing order determines each player’s score.</li>
+            <li>1st place is always unique. Players who share 2nd place or lower (for example, two players eliminated together in 2nd) split the average of the placement scores for the positions they share.</li>
             <li>Ratings use an Elo formula tuned for table size, from K = 100 heads-up up to K ≈ 154.92 for 9 players.</li>
             <li>Newcomers use K ×1.2 for their own rating change during their first ${PROVISIONAL_GAMES} games; regular players use normal K.</li>
             <li>After ${PROVISIONAL_GAMES} completed games, a newcomer joins the official leaderboard.</li>
@@ -1272,6 +1397,12 @@ function handleMatchFieldEvent(event) {
     updateMatchPreview();
   } else if (target.classList.contains('place-select')) {
     state.matchForm.order[Number(target.dataset.index)] = target.value;
+    updateMatchPreview();
+  } else if (target.classList.contains('tie-checkbox')) {
+    if (!Array.isArray(state.matchForm.ties)) state.matchForm.ties = [];
+    state.matchForm.ties[Number(target.dataset.index)] = target.checked;
+    state.matchForm.ties[0] = false;
+    if (state.matchForm.ties.length > 1) state.matchForm.ties[1] = false;
     updateMatchPreview();
   }
 }

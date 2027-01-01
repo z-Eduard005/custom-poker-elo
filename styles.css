@@ -824,10 +824,15 @@ code {
 }
 
 .match-table .place-col {
-  width: 28px;
+  width: 34px;
   color: var(--muted);
   font-weight: 600;
   text-align: left;
+}
+
+.match-table .place-col.tied-place,
+.preview-table .tied-place {
+  color: var(--accent);
 }
 
 .match-table .player-cell {
@@ -1017,8 +1022,15 @@ input::placeholder {
 .place-row {
   display: grid;
   grid-template-columns: 52px minmax(0, 1fr) 38px;
-  align-items: center;
+  align-items: start;
   gap: 10px;
+}
+
+.place-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .place-label {
@@ -1033,8 +1045,33 @@ input::placeholder {
   font-variant-numeric: tabular-nums;
 }
 
-.place-row:first-child .place-label {
+.place-row:first-child .place-label,
+.place-label.tied {
   background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tie-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tie-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.tie-toggle:hover,
+.place-row.is-tied .tie-toggle {
   color: var(--accent);
 }
 

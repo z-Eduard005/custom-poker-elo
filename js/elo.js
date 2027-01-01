@@ -2,10 +2,18 @@
 //
 // Core formula:
 //   K = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // variance-stabilized by field size
-//   S = (n - 1 - i) / (n - 1)
+//   S = (n - 1 - i) / (n - 1)                // strict finish score at finishing slot i
+//   S_tied = average of strict scores over the slots occupied by the tied group
 //   E = average over opponents of 1 / (1 + 10 ** ((op - me) / RATING_DIVIDER))
-//   x = K * (S - E)                         // exact, unrounded change
+//   x = K * (S_tied - E)                    // exact, unrounded change
 //   d = Largest Remainder rounding of x     // integer changes summing to exactly 0
+//
+// Tied places: a match may include adjacent players sharing a place from 2nd
+// downward (e.g. two players eliminated together for 2nd in a 5-player game ->
+// places [1,2,2,4,5]). 1st place is always unique.
+// Tied players share the average of the strict scores of the slots they occupy
+// ((0.75 + 0.50) / 2 = 0.625 each in that example). This keeps the sum of all
+// scores equal to n/2, so shared-K matches stay zero-sum.
 //
 // K scaling: for equal players the normalized rank score S has variance
 // (n + 1) / (12 * (n - 1)). Setting K proportional to 1 / sd(S) keeps the
@@ -98,14 +106,75 @@ export function largestRemainderRound(values) {
   return deltas;
 }
 
+function defaultPlaces(n) {
+  return Array.from({ length: n }, (_, i) => i + 1);
+}
+
+// Validates an optional `places` array aligned with `order`. Places must be
+// non-decreasing competition ranks: the first player is 1st (unique winner),
+// and each later player either ties the previous place or takes the next
+// position (skipping places consumed by an earlier tie), e.g. [1, 2, 2, 4, 5].
+export function validatePlaces(places, playerCount) {
+  if (!Array.isArray(places) || places.length !== playerCount) {
+    return 'Every player needs a place.';
+  }
+  if (places.some((place) => !Number.isInteger(place))) {
+    return 'Places must be whole numbers.';
+  }
+  if (places[0] !== 1) {
+    return 'The first player must be 1st.';
+  }
+  if (places.length > 1 && places[1] === places[0]) {
+    return 'Only 2nd place and lower can be tied.';
+  }
+  for (let i = 1; i < places.length; i++) {
+    if (places[i] !== places[i - 1] && places[i] !== i + 1) {
+      return 'Players must be in finishing order, with ties sharing the previous place.';
+    }
+  }
+  return null;
+}
+
+function resolvePlaces(places, n) {
+  if (places == null) return defaultPlaces(n);
+  return validatePlaces(places, n) ? null : [...places];
+}
+
 // Returns one row per player in finishing order (index 0 = 1st place).
 // `gamesPlayed` is an optional map of prior completed games per player. When
 // provided, each participant with fewer than PROVISIONAL_GAMES games uses
 // K * CALIBRATION_MULTIPLIER for their own change; regular participants use the
 // normal K. Omitting the map keeps the plain (non-boosted) K for everyone.
-export function computeMatchDeltas(ratings, order, gamesPlayed = null) {
+// `places` is an optional array of finishing places aligned with `order`
+// (default [1, 2, ..., n]); tied places share the average of their slots' scores.
+export function computeMatchDeltas(ratings, order, gamesPlayed = null, places = null) {
   const n = order.length;
   const baseK = kFactor(n);
+  const resolvedPlaces = resolvePlaces(places, n);
+  if (!resolvedPlaces) {
+    throw new Error('Invalid finishing places.');
+  }
+
+  // Strict placement scores plus the averaged score for each tied group.
+  const strictScores = order.map((_, i) => (n - 1 - i) / (n - 1));
+  const scores = new Array(n);
+  const tiedAt = new Array(n).fill(false);
+  let groupStart = 0;
+  while (groupStart < n) {
+    let groupEnd = groupStart;
+    while (groupEnd + 1 < n && resolvedPlaces[groupEnd + 1] === resolvedPlaces[groupStart]) {
+      groupEnd += 1;
+    }
+    const groupSize = groupEnd - groupStart + 1;
+    let groupScore = 0;
+    for (let k = groupStart; k <= groupEnd; k++) groupScore += strictScores[k];
+    groupScore /= groupSize;
+    for (let k = groupStart; k <= groupEnd; k++) {
+      scores[k] = groupScore;
+      tiedAt[k] = groupSize > 1;
+    }
+    groupStart = groupEnd + 1;
+  }
 
   // 1. Compute every player's exact change from the same pre-match ratings.
   const exact = order.map((id, i) => {
@@ -120,8 +189,17 @@ export function computeMatchDeltas(ratings, order, gamesPlayed = null) {
       sum += 1 / (1 + 10 ** ((opponent - before) / RATING_DIVIDER));
     }
     const expected = sum / (n - 1);
-    const score = (n - 1 - i) / (n - 1);
-    return { id, place: i + 1, before, expected, score, k, exact: k * (score - expected) };
+    const score = scores[i];
+    return {
+      id,
+      place: resolvedPlaces[i],
+      tied: tiedAt[i],
+      before,
+      expected,
+      score,
+      k,
+      exact: k * (score - expected),
+    };
   });
 
   // 2. Round all changes together (Largest Remainder).
@@ -159,6 +237,7 @@ function toMatchList(matches) {
       date: typeof raw.date === 'string' ? raw.date : '',
       createdAt: Number(raw.createdAt) || 0,
       order: Array.isArray(raw.order) ? raw.order.filter((x) => typeof x === 'string') : [],
+      places: raw.places == null ? null : raw.places,
     });
   }
   return list;
@@ -186,10 +265,12 @@ function applyMatch(ratings, gamesPlayed, match) {
   if (order.length !== match.order.length || order.length < MIN_PLAYERS || order.length > MAX_PLAYERS) {
     return null;
   }
+  const places = resolvePlaces(match.places, order.length);
+  if (!places) return null;
   // Atomic apply: computeMatchDeltas() reads the pre-match ratings and game
   // counts to calculate every player's new rating first; only then are ratings
   // and completed-game counts written in one pass.
-  const rows = computeMatchDeltas(ratings, order, gamesPlayed);
+  const rows = computeMatchDeltas(ratings, order, gamesPlayed, places);
   for (const row of rows) {
     ratings[row.id] = row.after;
     gamesPlayed[row.id] = (gamesPlayed[row.id] || 0) + 1;
@@ -218,6 +299,7 @@ export function replay(players = {}, matches = {}) {
         matchId: match.id,
         date: match.date,
         place: row.place,
+        tied: row.tied,
         playerCount: rows.length,
         k: row.k,
         before: row.before,
@@ -306,18 +388,20 @@ export function ratingsBefore(players, matches, position) {
 
 // Live preview of a match without saving it. Returns { error } or
 // { rows, laterCount, k, baseK, calibration }.
-export function previewMatch(players, matches, date, order, editMatch = null) {
+export function previewMatch(players, matches, date, order, editMatch = null, places = null) {
   if (!isValidDate(date)) return { error: 'Pick a valid date.' };
   const knownIds = new Set(Object.keys(players || {}));
   const orderError = validateOrder(order, knownIds);
   if (orderError) return { error: orderError };
+  const resolvedPlaces = resolvePlaces(places, order.length);
+  if (!resolvedPlaces) return { error: validatePlaces(places, order.length) };
 
   const target = editMatch
     ? { date, createdAt: Number(editMatch.createdAt) || 0, id: editMatch.id }
     : { date, createdAt: Number.POSITIVE_INFINITY, id: '' };
 
   const { ratings, gamesPlayed } = stateBefore(players, matches, target);
-  const rows = computeMatchDeltas(ratings, order, gamesPlayed);
+  const rows = computeMatchDeltas(ratings, order, gamesPlayed, resolvedPlaces);
   const baseK = kFactor(order.length);
   const laterCount = toMatchList(matches).filter(
     (m) => m.id !== (editMatch ? editMatch.id : null) && compareMatches(m, target) > 0,

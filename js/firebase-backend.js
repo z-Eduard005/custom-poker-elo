@@ -99,14 +99,20 @@ export async function createFirebaseBackend(config, dataRoot = 'pokerElo') {
       await remove(playerRef(id));
     },
 
-    async addMatch({ date, order }) {
+    async addMatch({ date, order, places = null }) {
       const newRef = push(matchesRef);
-      await set(newRef, { date, order: [...order], createdAt: Date.now() });
+      const record = { date, order: [...order], createdAt: Date.now() };
+      if (Array.isArray(places)) record.places = [...places];
+      await set(newRef, record);
       return newRef.key;
     },
 
-    async updateMatch(id, { date, order }) {
-      await update(matchRef(id), { date, order: [...order] });
+    async updateMatch(id, { date, order, places = null }) {
+      await update(matchRef(id), {
+        date,
+        order: [...order],
+        places: Array.isArray(places) ? [...places] : null,
+      });
     },
 
     async deleteMatch(id) {

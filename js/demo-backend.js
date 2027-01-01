@@ -71,17 +71,20 @@ export async function createDemoBackend() {
       emit();
     },
 
-    async addMatch({ date, order }) {
+    async addMatch({ date, order, places = null }) {
       const id = nextId();
       data.matches[id] = { date, order: [...order], createdAt: Date.now() };
+      if (Array.isArray(places)) data.matches[id].places = [...places];
       emit();
       return id;
     },
 
-    async updateMatch(id, { date, order }) {
+    async updateMatch(id, { date, order, places = null }) {
       if (!data.matches[id]) return;
       data.matches[id].date = date;
       data.matches[id].order = [...order];
+      if (Array.isArray(places)) data.matches[id].places = [...places];
+      else delete data.matches[id].places;
       emit();
     },
 

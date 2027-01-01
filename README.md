@@ -5,8 +5,8 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 
 - **Full statistics** – leaderboard, selectable player detail (Elo chart, win rate, average finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
-- **Add match** – pick a date and 2–9 players in finishing order, see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
-- **About** – short description of how ratings work and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, confirmed by the Dictator.
+- **Add match** – pick a date and 2–9 players in finishing order, optionally ticking **Tie with previous place** when players share a finish (e.g. two players eliminated together for 2nd), and see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
+- **About** – short description of how ratings work (including tied places) and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, confirmed by the Dictator.
 
 The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
 rating changes, and Largest Remainder rounding:
@@ -16,9 +16,10 @@ K_COEFFICIENT = 100
 RATING_DIVIDER = 2000
 K(n) = K_COEFFICIENT * sqrt(3 * (n - 1) / (n + 1))   // n = playerCount, 2..9
 K_player = K(n) * 1.2 for provisional players, else K(n)
-S = (n - 1 - i) / (n - 1)                 // i = finishing index, 0 = 1st place
+S = (n - 1 - i) / (n - 1)                 // strict score at finishing index i, 0 = 1st place
+S_tied = average of S over the slots occupied by the tied group
 E = average over opponents of 1 / (1 + 10 ** ((opponentElo - myElo) / RATING_DIVIDER))
-x = K_player * (S - E)                    // exact, unrounded change
+x = K_player * (S_tied - E)               // exact, unrounded change
 delta = Largest Remainder rounding of x
 ```
 
@@ -45,6 +46,37 @@ ratings are calculated from the same pre-match ratings before any of them are ap
 
 Matches are the single source of truth: only players and matches are stored, and ratings/stats are
 derived by replaying matches in chronological order (`date`, then creation time, then id).
+
+### Tied finishing places
+
+A match may store an optional `places` array aligned with `order` using standard competition
+ranking (the first player is 1st and always unique; each later player either ties the previous
+place from 2nd downward or takes the next position, skipping places consumed by a tie). Tied 1st
+place is rejected. For example, in a 5-player game where two players are eliminated together for
+2nd:
+
+```text
+order  = [Alice, Bob, Carol, Dave, Eve]
+places = [1,     2,   2,     4,    5]
+```
+
+Tied players share the average of the strict placement scores for the slots they occupy
+(2nd and 3rd for the example above):
+
+| Player | Place | Strict slot scores | Score used |
+| --- | --- | --- | ---: |
+| Alice | 1st | 1.00 | 1.000 |
+| Bob | 2nd (tied) | 0.75 + 0.50 | 0.625 |
+| Carol | 2nd (tied) | 0.75 + 0.50 | 0.625 |
+| Dave | 4th | 0.25 | 0.250 |
+| Eve | 5th | 0.00 | 0.000 |
+
+The scores still sum to `n / 2 = 2.5`, so shared-K matches remain zero-sum. With equal ratings
+this example gives `+71, +18, +18, −36, −71`. Matches saved without `places` (all pre-existing
+data) default to strict places `[1, 2, …, n]`, so no migration is needed. The UI derives `places`
+from the **Tie with previous place** checkboxes (shown from the 3rd-place row down, so the 2nd
+row cannot tie with 1st), displays tied rows as `2nd (tied)` in the preview and player match log
+and as `T2` in match history, and persists the optional `places` array on add/edit.
 
 ### Provisional players and newcomer boost
 
@@ -158,6 +190,7 @@ pokerElo/                     <- POKER_ELO_DATA_ROOT (default)
     <matchId>/
       date        "YYYY-MM-DD"
       order       [playerId, ...]   // 1st place first, 2..9 entries
+      places      [number, ...]     // optional, aligned with order; omitted = strict 1..n
       createdAt   number (ms timestamp)
 ```
 
@@ -296,8 +329,8 @@ Yes — you do not need to clear or archive history.
   after the fact is allowed (the edit form warns that the player's matches will be recalculated).
 - Deleting a player is blocked while any match references them — delete those matches first.
   Deactivating hides them from new match forms while keeping their history and leaderboard row.
-- Matches referencing a player that no longer exists are skipped by the replay instead of
-  crashing the app.
+- Matches referencing a player that no longer exists, or having malformed `places`, are skipped
+  by the replay instead of crashing the app.
 
 ---
 
@@ -307,12 +340,13 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` (28 tests covering the variance-stabilized
+Runs the Node built-in test runner against `js/elo.js` (33 tests covering the variance-stabilized
 K formula, coefficient and rating divider (including normal 20-win and boosted 20-win heads-up
 scenarios), expected score, Largest Remainder rounding for zero-sum and non-zero totals across
 2–9 players, provisional status (5 games), per-participant ×1.2 newcomer boost and accepted
-mixed-match drift, backdated boost flips, ordering/tie-breaks, backdated insertion, edits,
-validation, custom starting Elo and defensive handling of corrupted matches).
+mixed-match drift, tied-place scoring/validation/preview/history/defensive handling, backdated
+boost flips, ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo and
+defensive handling of corrupted matches).
 
 ---
 

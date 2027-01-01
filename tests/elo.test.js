@@ -14,6 +14,7 @@ import {
   ratingsBefore,
   replay,
   validateOrder,
+  validatePlaces,
 } from '../js/elo.js';
 
 const players = (...names) => {
@@ -198,6 +199,108 @@ test('order validation', () => {
   assert.match(validateOrder(['a', ''], known), /every place/);
   assert.match(validateOrder(['a', 'zzz'], known), /no longer exists/);
   assert.match(validateOrder(Array.from({ length: 10 }, (_, i) => `x${i}`)), /between 2 and 9/);
+});
+
+test('place validation accepts ties and rejects gaps, order errors and bad lengths', () => {
+  assert.equal(validatePlaces([1, 2], 2), null);
+  assert.equal(validatePlaces([1, 2, 2], 3), null);
+  assert.equal(validatePlaces([1, 2, 2, 4, 5], 5), null);
+  assert.equal(validatePlaces([1, 2, 2, 2, 5], 5), null);
+  assert.equal(validatePlaces([1, 2, 3, 3], 4), null);
+
+  assert.match(validatePlaces([1, 2], 3), /Every player needs a place/);
+  assert.match(validatePlaces([1, 2, 3, 4], 3), /Every player needs a place/);
+  assert.match(validatePlaces([1, 2.5, 3], 3), /whole numbers/);
+  assert.match(validatePlaces([2, 2, 3], 3), /first player must be 1st/);
+  assert.match(validatePlaces([1, 1], 2), /Only 2nd place and lower can be tied/);
+  assert.match(validatePlaces([1, 1, 3], 3), /Only 2nd place and lower can be tied/);
+  assert.match(validatePlaces([1, 1, 1, 4, 5], 5), /Only 2nd place and lower can be tied/);
+  assert.match(validatePlaces([1, 3, 4], 3), /finishing order/);
+  assert.match(validatePlaces([1, 2, 4, 4], 4), /finishing order/);
+  assert.match(validatePlaces([1, 2, 2, 3], 4), /finishing order/);
+  assert.match(validatePlaces([1, 1, 2], 3), /Only 2nd place and lower can be tied/);
+});
+
+test('5-player tie for 2nd averages occupied slot scores and stays zero-sum', () => {
+  const ratings = { a: 1000, b: 1000, c: 1000, d: 1000, e: 1000 };
+  const order = ['a', 'b', 'c', 'd', 'e'];
+  const places = [1, 2, 2, 4, 5];
+  const rows = computeMatchDeltas(ratings, order, null, places);
+
+  assert.deepEqual(rows.map((r) => r.place), places);
+  assert.deepEqual(rows.map((r) => r.tied), [false, true, true, false, false]);
+  assert.deepEqual(rows.map((r) => r.score), [1, 0.625, 0.625, 0.25, 0]);
+  assert.deepEqual(rows.map((r) => r.delta), [71, 18, 18, -36, -71]);
+  assert.deepEqual(rows.map((r) => r.after), [1071, 1018, 1018, 964, 929]);
+  assert.equal(rows.reduce((sum, row) => sum + row.delta, 0), 0);
+
+  // Three players tied for 2nd share the average of 2nd/3rd/4th slots = 0.5.
+  const triple = computeMatchDeltas(ratings, order, null, [1, 2, 2, 2, 5]);
+  assert.deepEqual(triple.map((r) => r.score), [1, 0.5, 0.5, 0.5, 0]);
+  assert.deepEqual(triple.map((r) => r.delta), [71, 0, 0, 0, -71]);
+  assert.deepEqual(triple.map((r) => r.tied), [false, true, true, true, false]);
+
+  // Tied 1st is rejected: poker tournaments always have a unique winner.
+  assert.throws(() => computeMatchDeltas({ a: 1000, b: 1000 }, ['a', 'b'], null, [1, 1]), /Invalid finishing places/);
+  assert.throws(() => computeMatchDeltas(ratings, order, null, [1, 1, 3, 4, 5]), /Invalid finishing places/);
+  assert.throws(() => computeMatchDeltas(ratings, order, null, [1, 2, 2, 3, 5]), /Invalid finishing places/);
+});
+
+test('replay stores tied places in history and keeps old matches strict', () => {
+  const ps = players('A', 'B', 'C', 'D', 'E');
+  const matches = {
+    m1: {
+      date: '2026-01-01',
+      order: ['p1', 'p2', 'p3', 'p4', 'p5'],
+      places: [1, 2, 2, 4, 5],
+      createdAt: 1,
+    },
+    m2: { date: '2026-01-02', order: ['p1', 'p2', 'p3'], createdAt: 2 },
+  };
+  const result = replay(ps, matches);
+  const tied = result.matches.find((m) => m.id === 'm1');
+  assert.deepEqual(tied.participants.map((r) => r.place), [1, 2, 2, 4, 5]);
+  assert.deepEqual(tied.participants.map((r) => r.tied), [false, true, true, false, false]);
+  assert.deepEqual(result.history.p2[0], {
+    ...result.history.p2[0],
+    place: 2,
+    tied: true,
+  });
+  assert.equal(result.history.p1[0].tied, false);
+
+  const strict = result.matches.find((m) => m.id === 'm2');
+  assert.deepEqual(strict.participants.map((r) => r.place), [1, 2, 3]);
+  assert.deepEqual(strict.participants.map((r) => r.tied), [false, false, false]);
+});
+
+test('matches with malformed stored places are skipped defensively', () => {
+  const ps = { a: { name: 'A', initialElo: 1000 }, b: { name: 'B', initialElo: 1000 }, c: { name: 'C', initialElo: 1000 } };
+  const result = replay(ps, {
+    badLength: { date: '2026-01-01', order: ['a', 'b', 'c'], places: [1, 2], createdAt: 1 },
+    badOrder: { date: '2026-01-02', order: ['a', 'b', 'c'], places: [1, 3, 3], createdAt: 2 },
+    badFirst: { date: '2026-01-03', order: ['a', 'b', 'c'], places: [2, 2, 3], createdAt: 3 },
+    tiedFirst: { date: '2026-01-04', order: ['a', 'b', 'c'], places: [1, 1, 3], createdAt: 4 },
+  });
+  assert.equal(result.matches.length, 0);
+  assert.deepEqual(result.ratings, { a: 1000, b: 1000, c: 1000 });
+  assert.equal(result.stats.a.played, 0);
+});
+
+test('previewMatch accepts tied places and reports invalid ties as errors', () => {
+  const ps = players('A', 'B', 'C', 'D', 'E');
+  const order = ['p1', 'p2', 'p3', 'p4', 'p5'];
+  const preview = previewMatch(ps, {}, '2026-01-01', order, null, [1, 2, 2, 4, 5]);
+  assert.equal(preview.error, undefined);
+  assert.deepEqual(preview.rows.map((r) => r.place), [1, 2, 2, 4, 5]);
+  assert.deepEqual(preview.rows.map((r) => r.tied), [false, true, true, false, false]);
+  assert.deepEqual(preview.rows.map((r) => r.score), [1, 0.625, 0.625, 0.25, 0]);
+  // All five players are newcomers in the preview (0 prior games) -> K ×1.2.
+  assert.deepEqual(preview.rows.map((r) => r.k), Array(5).fill(kFactor(5) * CALIBRATION_MULTIPLIER));
+  assert.deepEqual(preview.rows.map((r) => r.delta), [85, 21, 21, -42, -85]);
+
+  assert.match(previewMatch(ps, {}, '2026-01-01', order, null, [1, 2, 2, 3, 5]).error, /finishing order/);
+  assert.match(previewMatch(ps, {}, '2026-01-01', order, null, [1, 1, 3, 4, 5]).error, /Only 2nd place and lower/);
+  assert.match(previewMatch(ps, {}, '2026-01-01', order, null, [1, 2, 2]).error, /Every player needs a place/);
 });
 
 test('replay sorts by date (not insertion order) and restores ratings symmetrically', () => {
