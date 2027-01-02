@@ -1373,7 +1373,7 @@ function renderHistory() {
       remainingCount > 0
         ? `<div class="match-history-more">
       <p class="hint">Showing ${visibleCount} of ${matches.length} matches</p>
-      <button type="button" class="btn btn-secondary" id="load-more-matches" data-action="load-more-matches">Load more</button>
+      <button type="button" class="btn btn-secondary" id="load-more-matches" data-action="load-more-matches">Show more</button>
     </div>`
         : ''
     }
