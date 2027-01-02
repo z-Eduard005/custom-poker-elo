@@ -104,6 +104,7 @@ const state = {
   matchHistoryLimit: MATCH_HISTORY_PAGE_SIZE,
   tournamentRun: initialTournamentRun,
   tournamentRunnerOpen: false,
+  tournamentRunnerView: 'clock',
   tournamentRunnerAutoOpen: Boolean(initialTournamentRun),
   pendingTournamentMatchScroll: false,
   dataUnsub: null,
@@ -405,8 +406,10 @@ function ensureTournamentForm() {
       speed: DEFAULT_SPEED,
       matchDate: todayLocal(),
       players: [],
+      ties: [],
     };
   }
+  if (!Array.isArray(state.tournamentForm.ties)) state.tournamentForm.ties = [];
   return state.tournamentForm;
 }
 
@@ -439,6 +442,12 @@ function syncTournamentMatchFromDom() {
     const index = Number(select.dataset.index);
     state.tournamentForm.players[index] = select.value;
   });
+  if (!Array.isArray(state.tournamentForm.ties)) state.tournamentForm.ties = [];
+  matchEl.querySelectorAll('.tie-checkbox').forEach((checkbox) => {
+    state.tournamentForm.ties[Number(checkbox.dataset.index)] = checkbox.checked;
+  });
+  state.tournamentForm.ties[0] = false;
+  if (state.tournamentForm.ties.length > 1) state.tournamentForm.ties[1] = false;
 }
 
 function goStats() {
@@ -686,6 +695,7 @@ function tournamentFormFromRun(run) {
       const id = run.playerIds?.[index];
       return typeof id === 'string' ? id : '';
     }),
+    ties: new Array(playerCount).fill(false),
   };
 }
 
@@ -1682,7 +1692,13 @@ function renderPlayers() {
     </section>`;
 }
 
-function renderPlaceRow(index, selectedId, count, available, place, tied, tieChecked) {
+function renderPlaceRow(index, selectedId, count, available, place, tied, tieChecked, config = {}) {
+  const {
+    idPrefix = 'place',
+    selectClass = 'place-select',
+    showTie = true,
+    showRemove = true,
+  } = config;
   const options = available
     .map(
       ([id, player]) =>
@@ -1692,23 +1708,26 @@ function renderPlaceRow(index, selectedId, count, available, place, tied, tieChe
   const removeDisabled = count <= MIN_PLAYERS ? ' disabled' : '';
   const placeTitle = tied ? `${ordinal(place)} (tied)` : ordinal(place);
   const tieToggle =
-    index > 1
+    showTie && index > 1
       ? `<label class="tie-toggle"><input type="checkbox" class="tie-checkbox" data-index="${index}"${
           tieChecked ? ' checked' : ''
         } /><span>Tie with previous place</span></label>`
       : '';
-  return `<div class="place-row${tied ? ' is-tied' : ''}">
-      <label class="place-label${tied ? ' tied' : ''}" for="place-${index}" title="${esc(placeTitle)}">${
+  const removeButton = showRemove
+    ? `<button type="button" class="icon-btn" data-action="remove-place" data-index="${index}" aria-label="Remove ${ordinal(place)} place" title="Remove place"${removeDisabled}>×</button>`
+    : '';
+  return `<div class="place-row${tied ? ' is-tied' : ''}${showRemove ? '' : ' place-row-static'}">
+      <label class="place-label${tied ? ' tied' : ''}" for="${idPrefix}-${index}" title="${esc(placeTitle)}">${
         tied ? `T${place}` : ordinal(place)
       }</label>
       <div class="place-main">
-        <select id="place-${index}" class="place-select" data-index="${index}">
+        <select id="${idPrefix}-${index}" class="${selectClass}" data-index="${index}">
           <option value="">Select player…</option>
           ${options}
         </select>
         ${tieToggle}
       </div>
-      <button type="button" class="icon-btn" data-action="remove-place" data-index="${index}" aria-label="Remove ${ordinal(place)} place" title="Remove place"${removeDisabled}>×</button>
+      ${removeButton}
     </div>`;
 }
 
@@ -2082,6 +2101,17 @@ function tournamentPlayerIds() {
   return formState.players;
 }
 
+function tournamentTieFlags(count) {
+  const formState = state.tournamentForm;
+  if (!formState) return [];
+  if (!Array.isArray(formState.ties)) formState.ties = [];
+  while (formState.ties.length < count) formState.ties.push(false);
+  if (formState.ties.length > count) formState.ties.length = count;
+  formState.ties[0] = false;
+  if (count > 1) formState.ties[1] = false;
+  return formState.ties;
+}
+
 function renderTournamentMatchSection(result) {
   const formState = state.tournamentForm;
   if (!formState) return '';
@@ -2093,34 +2123,35 @@ function renderTournamentMatchSection(result) {
     </section>`;
   }
   const players = tournamentPlayerIds();
+  const ties = tournamentTieFlags(players.length);
+  const places = placesFromTies(ties, players.length);
   const available = Object.entries(state.data.players)
     .filter(([id, p]) => p.active !== false || players.includes(id))
     .sort(([, a], [, b]) => String(a.name).localeCompare(String(b.name)));
   const rows = players
-    .map((selectedId, index) => {
-      const options = available
-        .map(
-          ([id, player]) =>
-            `<option value="${esc(id)}"${id === selectedId ? ' selected' : ''}>${esc(player.name)}${player.active === false ? ' (inactive)' : ''}</option>`,
-        )
-        .join('');
-      return `<div class="place-row">
-          <label class="place-label" for="tournament-player-${index}">${ordinal(index + 1)}</label>
-          <div class="place-main">
-            <select id="tournament-player-${index}" class="tournament-player-select" data-index="${index}">
-              <option value="">Select player…</option>
-              ${options}
-            </select>
-          </div>
-        </div>`;
-    })
+    .map((selectedId, index) =>
+      renderPlaceRow(
+        index,
+        selectedId,
+        players.length,
+        available,
+        places[index],
+        isTiedPlaceByArray(places, index),
+        Boolean(ties[index]),
+        {
+          idPrefix: 'tournament-player',
+          selectClass: 'tournament-player-select',
+          showRemove: false,
+        },
+      ),
+    )
     .join('');
   const canSubmit = Boolean(result && !result.error);
   return `<section class="card">
       <div class="card-head">
         <div>
           <h2>Add match</h2>
-          <p class="muted small">Choose players in finishing order to save this tournament with the match.</p>
+          <p class="muted small">Choose players in finishing order and tick ties exactly like the Add match tab to save this tournament with the match.</p>
         </div>
       </div>
       <div class="field field-date">
@@ -2128,7 +2159,7 @@ function renderTournamentMatchSection(result) {
         <input id="tournament-match-date" type="date" value="${esc(formState.matchDate || todayLocal())}" />
       </div>
       <div class="places tournament-player-rows">${rows}</div>
-      <p class="hint table-hint">The tournament inputs and table details are stored with the match only when you add it here.</p>
+      <p class="hint table-hint">Tick “Tie with previous place” only when eliminated players had the exact same stack amount. The tournament inputs and table details are stored with the match only when you add it here.</p>
       <div class="form-actions">
         <button type="button" class="btn btn-primary" data-action="add-tournament-match"${canSubmit ? '' : ' disabled'}>Add this match</button>
       </div>
@@ -2269,6 +2300,7 @@ function ensureTournamentAudio() {
   const AudioCtor = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtor) return null;
   try {
+    if (tournamentAudioContext?.state === 'closed') tournamentAudioContext = null;
     if (!tournamentAudioContext) tournamentAudioContext = new AudioCtor();
     if (tournamentAudioContext.state === 'suspended') {
       tournamentAudioContext.resume().catch(() => {});
@@ -2279,24 +2311,50 @@ function ensureTournamentAudio() {
   }
 }
 
-function playTournamentBeeps() {
+// Mobile browsers require audio playback to be unlocked from a user gesture.
+// A silent buffer source is the most reliable unlock for Android Chrome.
+function unlockTournamentAudio() {
+  const context = ensureTournamentAudio();
+  if (!context) return;
+  try {
+    if (context.state === 'suspended') context.resume().catch(() => {});
+    const length = Math.max(1, Math.min(22050, Math.floor(context.sampleRate || 22050)));
+    const buffer = context.createBuffer(1, 1, length);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    source.start(0);
+  } catch {
+    // Audio remains best-effort if the platform rejects the unlock.
+  }
+}
+
+async function playTournamentBeeps() {
   const context = ensureTournamentAudio();
   if (!context || context.state === 'closed') return;
   try {
-    const startTime = context.currentTime;
+    if (context.state === 'suspended') await context.resume().catch(() => {});
+    if (context.state === 'closed') return;
+    const startTime = context.currentTime + 0.04;
+    const beepGap = 0.27;
     for (let index = 0; index < LEVEL_ALERT_BEEPS; index++) {
-      const start = startTime + index * 0.3;
+      const start = startTime + index * beepGap;
       const oscillator = context.createOscillator();
       const gain = context.createGain();
-      oscillator.type = 'sine';
+      oscillator.type = 'triangle';
       oscillator.frequency.value = 880;
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.22, start + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
+      gain.gain.exponentialRampToValueAtTime(0.32, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.2);
       oscillator.connect(gain);
       gain.connect(context.destination);
       oscillator.start(start);
-      oscillator.stop(start + 0.2);
+      oscillator.stop(start + 0.22);
+    }
+    // Android haptics make the level boundary noticeable even when media
+    // volume is low. This is ignored by platforms without vibration support.
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      navigator.vibrate([170, 100, 170, 100, 170, 100, 170, 100, 240]);
     }
   } catch {
     // Audio is best-effort (for example, browser autoplay restrictions).
@@ -2396,37 +2454,44 @@ function renderTournamentRunnerContent(run, now = Date.now()) {
     snapshot.minStackBb != null ? `min. ${snapshot.minStackBb} BB` : null,
   ].filter(Boolean);
 
-  return `<div class="tournament-fullscreen-inner tournament-runner-inner">
+  const detailsOpen = state.tournamentRunnerView === 'details';
+  const detailsLabel = detailsOpen ? 'Back to timer' : 'Details';
+  return `<div class="tournament-fullscreen-inner tournament-runner-inner" data-runner-view="${detailsOpen ? 'details' : 'clock'}">
       <div class="tournament-fullscreen-head runner-head">
-        <div>
+        <div class="runner-title">
           <span class="stat-label">Tournament runner</span>
           <h2>Level ${esc(String(level.level))} of ${levels.length}</h2>
         </div>
-        <div class="runner-actions">
-          <button type="button" class="btn btn-primary btn-sm" id="runner-pause" data-action="toggle-tournament-pause"${pauseDisabled}>${pauseLabel}</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-action="close-tournament-runner">Close</button>
-          <button type="button" class="btn btn-danger btn-sm" data-action="end-tournament-run">End</button>
+        <button type="button" class="btn btn-secondary btn-sm runner-close" data-action="close-tournament-runner" aria-label="Close runner">Close</button>
+      </div>
+      <div class="runner-clock-view"${detailsOpen ? ' hidden' : ''}>
+        <section class="card runner-clock-card${run.status !== 'running' ? ' is-paused' : ''}">
+          <span class="runner-status">${esc(statusLabel)}</span>
+          <div class="runner-time" id="runner-time" role="timer" aria-label="Time remaining">${formatRunnerClock(remaining)}</div>
+          <div class="runner-progress" role="progressbar" aria-label="Level time remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}">
+            <span class="runner-progress-fill" id="runner-progress-fill" style="width: ${percent}%"></span>
+          </div>
+          <div class="runner-blinds">Current blinds <strong>${esc(String(level.sb))} / ${esc(String(level.bb))}</strong></div>
+          <div class="runner-next">${
+            nextLevel
+              ? `Next: ${esc(String(nextLevel.sb))} / ${esc(String(nextLevel.bb))}`
+              : 'Final schedule level'
+          }</div>
+          <div class="runner-meta">${esc(metaParts.join(' · '))}</div>
+        </section>
+      </div>
+      <div class="runner-details-view"${detailsOpen ? '' : ' hidden'}>
+        ${renderTournamentWarning(snapshot.warning)}
+        ${renderTournamentSummary(snapshot.starting, snapshot.deal, levels, totalMinutes, snapshot.minutesPerLevel)}
+        <div class="tournament-fullscreen-grid runner-details-grid">
+          ${renderBlindSchedule(levels, snapshot.minutesPerLevel, totalMinutes, level.level)}
+          ${renderChipDeal(snapshot.deal, playerIds, snapshot.playerCount)}
         </div>
       </div>
-      <section class="card runner-clock-card${run.status !== 'running' ? ' is-paused' : ''}">
-        <span class="runner-status">${esc(statusLabel)}</span>
-        <div class="runner-time" id="runner-time" role="timer" aria-label="Time remaining">${formatRunnerClock(remaining)}</div>
-        <div class="runner-progress" role="progressbar" aria-label="Level time remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}">
-          <span class="runner-progress-fill" id="runner-progress-fill" style="width: ${percent}%"></span>
-        </div>
-        <div class="runner-blinds">Current blinds <strong>${esc(String(level.sb))} / ${esc(String(level.bb))}</strong></div>
-        <div class="runner-next">${
-          nextLevel
-            ? `Next level: ${esc(String(nextLevel.sb))} / ${esc(String(nextLevel.bb))}`
-            : 'Final level of the schedule'
-        }</div>
-        <div class="runner-meta">${esc(metaParts.join(' · '))}</div>
-      </section>
-      ${renderTournamentWarning(snapshot.warning)}
-      ${renderTournamentSummary(snapshot.starting, snapshot.deal, levels, totalMinutes, snapshot.minutesPerLevel)}
-      <div class="tournament-fullscreen-grid">
-        ${renderBlindSchedule(levels, snapshot.minutesPerLevel, totalMinutes, level.level)}
-        ${renderChipDeal(snapshot.deal, playerIds, snapshot.playerCount)}
+      <div class="runner-footer">
+        <button type="button" class="btn btn-primary btn-sm" id="runner-pause" data-action="toggle-tournament-pause"${pauseDisabled}>${pauseLabel}</button>
+        <button type="button" class="btn btn-secondary btn-sm runner-details-button" data-action="toggle-runner-details" aria-pressed="${detailsOpen}">${detailsLabel}</button>
+        <button type="button" class="btn btn-danger btn-sm" data-action="end-tournament-run">End</button>
       </div>
     </div>`;
 }
@@ -2461,22 +2526,35 @@ function updateTournamentRunner() {
       if (target.dataset.action === 'close-tournament-runner') handleCloseTournamentRunner();
       else if (target.dataset.action === 'end-tournament-run') handleEndTournamentRunner();
       else if (target.dataset.action === 'toggle-tournament-pause') handleToggleTournamentPause();
+      else if (target.dataset.action === 'toggle-runner-details') handleToggleRunnerDetails();
     });
     document.body.appendChild(overlay);
   }
   overlay.innerHTML = renderTournamentRunnerContent(state.tournamentRun, Date.now());
 }
 
+function handleToggleRunnerDetails() {
+  state.tournamentRunnerView = state.tournamentRunnerView === 'details' ? 'clock' : 'details';
+  updateTournamentRunner();
+  const overlay = document.getElementById('tournament-runner');
+  const button = overlay?.querySelector('[data-action="toggle-runner-details"]');
+  button?.focus({ preventScroll: true });
+  if (state.tournamentRunnerView === 'details') {
+    overlay?.querySelector('.runner-details-view')?.scrollTo({ top: 0 });
+  }
+}
+
 function openTournamentRunner() {
   if (!state.tournamentRun) return;
   if (state.tournamentFullscreen) closeTournamentFullscreen(false);
   state.tournamentRunnerOpen = true;
+  state.tournamentRunnerView = 'clock';
   state.tournamentRunnerAutoOpen = false;
   document.body.classList.add('tournament-fullscreen-open');
   updateTournamentRunner();
   const overlay = document.getElementById('tournament-runner');
   if (overlay?.requestFullscreen) overlay.requestFullscreen().catch(() => {});
-  overlay?.querySelector('#runner-pause')?.focus();
+  overlay?.querySelector('#runner-pause')?.focus({ preventScroll: true });
 }
 
 function closeTournamentRunner(exitFullscreen = true) {
@@ -2533,7 +2611,7 @@ function handleStartTournamentRun() {
     showToast(error?.message || 'Could not start the tournament runner.', 'error');
     return;
   }
-  ensureTournamentAudio();
+  unlockTournamentAudio();
   state.tournamentRun = run;
   state.tournamentRunnerAutoOpen = false;
   persistTournamentRun(run);
@@ -2544,6 +2622,7 @@ function handleStartTournamentRun() {
 function handleToggleTournamentPause() {
   const run = state.tournamentRun;
   if (!run) return;
+  unlockTournamentAudio();
   const now = Date.now();
   let next = run;
   if (run.status === 'running') {
@@ -2551,7 +2630,6 @@ function handleToggleTournamentPause() {
     next = paused.run;
     if (paused.events.length) playTournamentBeeps();
   } else if (run.status === 'paused') {
-    ensureTournamentAudio();
     next = resumeTournamentRun(run, now);
   } else {
     return;
@@ -2731,7 +2809,7 @@ function handleRoute() {
 
 function handleMatchFieldEvent(event) {
   const target = event.target;
-  if (!state.matchForm || !target?.classList) return;
+  if (!state.matchForm || !target?.classList || !target.closest('#match-form')) return;
   if (target.id === 'match-date') {
     state.matchForm.date = target.value;
     updateMatchPreview();
@@ -2779,8 +2857,11 @@ async function handleAddTournamentMatch() {
     return;
   }
   const order = Array.from({ length: count }, (_, index) => formState.players?.[index] || '');
+  const ties = tournamentTieFlags(count);
+  const places = placesFromTies(ties, count);
+  const hasTies = places.some((place, index) => index > 0 && place === places[index - 1]);
   const date = formState.matchDate || todayLocal();
-  const preview = previewMatch(state.data.players, state.data.matches, date, order, null, null);
+  const preview = previewMatch(state.data.players, state.data.matches, date, order, null, places);
   if (preview.error) {
     showToast(preview.error, 'error');
     return;
@@ -2794,7 +2875,7 @@ async function handleAddTournamentMatch() {
     await state.backend.addMatch({
       date,
       order: [...order],
-      places: null,
+      places: hasTies ? places : null,
       tournament: buildTournamentSnapshot(formState, result),
     });
     closeTournamentFullscreen();
@@ -2828,6 +2909,18 @@ function handleTournamentFieldEvent(event) {
       select.classList.toggle('invalid', duplicate);
     });
     updateTournamentOutput({ rebuildMatch: false });
+    return;
+  }
+  if (target.classList.contains('tie-checkbox')) {
+    if (!Array.isArray(state.tournamentForm.ties)) state.tournamentForm.ties = [];
+    const index = Number(target.dataset.index);
+    state.tournamentForm.ties[index] = target.checked;
+    state.tournamentForm.ties[0] = false;
+    if (state.tournamentForm.ties.length > 1) state.tournamentForm.ties[1] = false;
+    const count = tournamentPlayerIds().length;
+    const places = placesFromTies(tournamentTieFlags(count), count);
+    const matchEl = document.getElementById('tournament-match');
+    if (matchEl) updatePlaceRowLabels(matchEl, places);
     return;
   }
   if (
@@ -3036,6 +3129,13 @@ document.addEventListener('fullscreenchange', () => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) handleTournamentTick(Date.now());
 });
+document.addEventListener(
+  'pointerdown',
+  () => {
+    if (state.tournamentRun) unlockTournamentAudio();
+  },
+  { passive: true },
+);
 
 /* ------------------------------------------------------------------ */
 /* Boot                                                                */

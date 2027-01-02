@@ -1360,6 +1360,15 @@ input::placeholder {
   margin-top: 12px;
 }
 
+.tournament-player-rows .place-row {
+  grid-template-columns: 52px minmax(0, 1fr);
+}
+
+.tournament-player-select {
+  min-width: 0;
+  width: 100%;
+}
+
 #tournament-match .form-actions {
   margin-top: 14px;
 }
@@ -1409,8 +1418,139 @@ body.tournament-fullscreen-open {
   gap: 16px;
 }
 
+.tournament-fullscreen.tournament-runner {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .tournament-runner .tournament-fullscreen-inner {
+  flex: 1 1 auto;
+  width: 100%;
   max-width: 1160px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: calc(10px + env(safe-area-inset-top)) 14px calc(10px + env(safe-area-inset-bottom));
+  gap: 10px;
+}
+
+.runner-head {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.runner-title {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.runner-title h2 {
+  margin: 0;
+  font-size: clamp(1.12rem, 5vw, 1.45rem);
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.runner-close {
+  flex: 0 0 auto;
+}
+
+.runner-clock-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.runner-clock-view[hidden],
+.runner-details-view[hidden] {
+  display: none;
+}
+
+.runner-clock-card {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  justify-content: center;
+  gap: clamp(6px, 1.3vh, 12px);
+  padding: clamp(14px, 3vh, 28px) 14px;
+  overflow: hidden;
+}
+
+.runner-time {
+  font-size: clamp(2.9rem, 17vw, 6.5rem);
+}
+
+.runner-progress {
+  width: min(100%, 430px);
+  flex: 0 0 auto;
+}
+
+.runner-blinds {
+  font-size: clamp(0.95rem, 3.8vw, 1.2rem);
+}
+
+.runner-blinds strong {
+  font-size: clamp(1.35rem, 6.2vw, 1.75rem);
+}
+
+.runner-next {
+  font-size: clamp(0.78rem, 3.2vw, 0.9rem);
+}
+
+.runner-meta {
+  font-size: clamp(0.68rem, 2.8vw, 0.8rem);
+  line-height: 1.35;
+}
+
+.runner-footer {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.25fr) minmax(0, 0.75fr);
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.runner-footer .btn {
+  width: 100%;
+  min-width: 0;
+  padding-left: 8px;
+  padding-right: 8px;
+  white-space: nowrap;
+}
+
+.runner-details-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 2px 4px 6px 0;
+}
+
+.runner-details-view > *,
+.runner-details-grid > * {
+  min-width: 0;
+}
+
+.runner-details-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.runner-details-view .table-wrap {
+  margin: 0;
+  max-width: 100%;
 }
 
 .runner-dock {
@@ -1519,24 +1659,10 @@ body.tournament-fullscreen-open {
   flex-wrap: wrap;
 }
 
-.runner-head {
-  flex-wrap: wrap;
-  align-items: flex-start;
-}
-
-.runner-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .runner-clock-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  padding: 28px 20px;
   border-color: var(--warn-border);
   background: linear-gradient(180deg, var(--warn-soft), var(--surface));
   text-align: center;
@@ -1561,7 +1687,6 @@ body.tournament-fullscreen-open {
 
 .runner-time {
   font-family: var(--mono);
-  font-size: clamp(3rem, 12vw, 6.5rem);
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.06em;
@@ -1569,7 +1694,6 @@ body.tournament-fullscreen-open {
 }
 
 .runner-progress {
-  width: min(100%, 520px);
   height: 8px;
   border-radius: 999px;
   background: var(--border);
@@ -1590,24 +1714,17 @@ body.tournament-fullscreen-open {
 
 .runner-blinds {
   color: var(--muted);
-  font-size: 1.2rem;
 }
 
 .runner-blinds strong {
   margin-left: 4px;
   color: var(--text);
-  font-size: 1.75rem;
   font-variant-numeric: tabular-nums;
 }
 
 .runner-next,
 .runner-meta {
   color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.runner-meta {
-  font-size: 0.8rem;
 }
 
 .tournament-table tr.active-level td {
@@ -1813,7 +1930,17 @@ body.tournament-fullscreen-open {
   }
 
   .runner-clock-card {
-    padding: 20px 14px;
+    padding: 16px 12px;
+    gap: 8px;
+  }
+
+  .runner-footer {
+    gap: 6px;
+  }
+
+  .runner-footer .btn {
+    font-size: 0.78rem;
+    padding: 8px 6px;
   }
 
   .runner-dock-inner {
@@ -1868,6 +1995,10 @@ body.tournament-fullscreen-open {
     gap: 8px;
   }
 
+  .tournament-player-rows .place-row {
+    grid-template-columns: 42px minmax(0, 1fr);
+  }
+
   .chip-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px;
     gap: 8px;
@@ -1888,6 +2019,35 @@ body.tournament-fullscreen-open {
 
   .auth-card {
     padding: 28px 20px 24px;
+  }
+
+  .runner-footer .btn {
+    padding: 9px 4px;
+  }
+}
+
+@media (max-height: 700px) {
+  .runner-meta {
+    display: none;
+  }
+
+  .runner-clock-card {
+    gap: 7px;
+  }
+}
+
+@media (max-height: 520px) {
+  .runner-next {
+    display: none;
+  }
+
+  .runner-time {
+    font-size: clamp(2.4rem, 12vh, 4rem);
+  }
+
+  .runner-clock-card {
+    padding-top: 10px;
+    padding-bottom: 10px;
   }
 }
 
