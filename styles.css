@@ -802,6 +802,20 @@ code {
   gap: 12px;
 }
 
+.match-history-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.match-history-more .hint {
+  margin: 0;
+}
+
 .match-item {
   border: 1px solid var(--border);
   border-radius: 12px;

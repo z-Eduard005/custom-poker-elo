@@ -24,6 +24,7 @@ const toastEl = document.getElementById('toast');
 
 const EMPTY_DATA = () => ({ players: {}, matches: {} });
 const CHIP_PATTERN_STORAGE_KEY = 'poker-elo.chip-patterns.v1';
+const MATCH_HISTORY_PAGE_SIZE = 5;
 
 function loadChipPatterns() {
   try {
@@ -55,6 +56,7 @@ const state = {
   chipPatterns: loadChipPatterns(), // up to CHIP_PATTERN_SLOTS chip row arrays, persisted in localStorage
   chipPatternMode: null, // null | 'save' | 'load' for the Tournament tab
   editChipPatternMode: null, // null | 'save' | 'load' for Edit match
+  matchHistoryLimit: MATCH_HISTORY_PAGE_SIZE,
   dataUnsub: null,
 };
 
@@ -235,6 +237,7 @@ function handleAuthChange(user) {
     state.dbError = null;
     state.selectedPlayerId = null;
     state.editingPlayerId = null;
+    state.matchHistoryLimit = MATCH_HISTORY_PAGE_SIZE;
     resetMatchForm();
     state.tab = tabFromHash();
     render();
@@ -1318,13 +1321,16 @@ function renderHistory() {
       <a class="btn btn-primary" href="#add">+ Add match</a>
     </section>`;
   }
+  const visibleCount = Math.min(state.matchHistoryLimit, matches.length);
+  const visibleMatches = matches.slice(0, visibleCount);
+  const remainingCount = matches.length - visibleCount;
   return `<section class="card">
     <div class="card-head">
       <h2>Match history</h2>
       <span class="muted small">${matches.length} ${matches.length === 1 ? 'match' : 'matches'} · newest first</span>
     </div>
     <ol class="match-list">
-      ${matches
+      ${visibleMatches
         .map(
           (match) => `<li class="match-item">
             <div class="match-head">
@@ -1363,6 +1369,14 @@ function renderHistory() {
         )
         .join('')}
     </ol>
+    ${
+      remainingCount > 0
+        ? `<div class="match-history-more">
+      <p class="hint">Showing ${visibleCount} of ${matches.length} matches</p>
+      <button type="button" class="btn btn-secondary" id="load-more-matches" data-action="load-more-matches">Load more</button>
+    </div>`
+        : ''
+    }
   </section>`;
 }
 
@@ -2413,6 +2427,11 @@ appEl.addEventListener('click', (event) => {
       break;
     case 'delete-match':
       handleDeleteMatch(id);
+      break;
+    case 'load-more-matches':
+      state.matchHistoryLimit += MATCH_HISTORY_PAGE_SIZE;
+      render();
+      document.getElementById('load-more-matches')?.focus();
       break;
     case 'cancel-edit-match':
       resetMatchForm();
