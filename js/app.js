@@ -95,7 +95,7 @@ const state = {
   editingPlayerId: null,
   editMatchId: null,
   matchForm: null, // { date: 'YYYY-MM-DD', order: [playerId, ...], ties: [boolean, ...] }
-  tournamentForm: null, // { chips, playerCount, minutesPerLevel, minStackBb, speed, matchDate, players }
+  tournamentForm: initialTournamentRun ? tournamentFormFromRun(initialTournamentRun) : null, // { chips, playerCount, minutesPerLevel, minStackBb, speed, matchDate, players }
   tournamentFullscreen: false,
   tournamentResult: null,
   chipPatterns: loadChipPatterns(), // up to CHIP_PATTERN_SLOTS chip row arrays, persisted in localStorage
@@ -105,6 +105,7 @@ const state = {
   tournamentRun: initialTournamentRun,
   tournamentRunnerOpen: false,
   tournamentRunnerAutoOpen: Boolean(initialTournamentRun),
+  pendingTournamentMatchScroll: false,
   dataUnsub: null,
 };
 
@@ -665,6 +666,26 @@ function tournamentFormFromSnapshot(tournament) {
     minStackBb:
       tournament.minStackBb == null ? String(DEFAULT_MIN_STACK_BB) : String(tournament.minStackBb),
     speed,
+  };
+}
+
+function tournamentFormFromRun(run) {
+  const snapshot = run?.snapshot;
+  if (!snapshot) return null;
+  const playerCount =
+    Number.isInteger(snapshot.playerCount) && snapshot.playerCount > 0
+      ? snapshot.playerCount
+      : Array.isArray(run.playerIds)
+        ? run.playerIds.length
+        : snapshot.levels?.length || 0;
+  return {
+    ...tournamentFormFromSnapshot(snapshot),
+    playerCount: playerCount ? String(playerCount) : '',
+    matchDate: todayLocal(),
+    players: Array.from({ length: playerCount }, (_, index) => {
+      const id = run.playerIds?.[index];
+      return typeof id === 'string' ? id : '';
+    }),
   };
 }
 
@@ -1254,6 +1275,7 @@ function renderShell(content) {
           }
         </div>
       </div>
+      ${state.tournamentRun ? renderRunnerDock(state.tournamentRun) : ''}
     </header>
     <main class="page">
       ${
@@ -1868,57 +1890,13 @@ function renderChipPatternChooser(context = 'tournament') {
     </div>`;
 }
 
-function renderTournamentRunnerBanner() {
-  const run = state.tournamentRun;
-  if (!run) return '';
-  const levels = run.snapshot.levels;
-  const level = levels[run.levelIndex] || levels[0];
-  const remaining = getRunRemainingMs(run, Date.now());
-  const status =
-    run.status === 'running'
-      ? 'Running'
-      : run.status === 'paused'
-        ? 'Paused'
-        : 'Paused · final level finished';
-  return `<section class="card runner-banner" id="tournament-runner-banner">
-      <div>
-        <span class="stat-label">Tournament runner</span>
-        <h2 data-runner-banner-title>Level ${esc(String(level.level))} of ${levels.length} · ${esc(String(level.sb))} / ${esc(String(level.bb))}</h2>
-        <p class="muted small" data-runner-banner-detail>${esc(status)} · ${formatRunnerClock(remaining)} remaining</p>
-      </div>
-      <button type="button" class="btn btn-primary btn-sm" data-action="open-tournament-runner">Open runner</button>
-    </section>`;
-}
-
-function updateTournamentRunnerBanner(run = state.tournamentRun, now = Date.now()) {
-  const banner = document.getElementById('tournament-runner-banner');
-  if (!banner || !run) return;
-  const levels = run.snapshot.levels;
-  const level = levels[run.levelIndex] || levels[0];
-  const remaining = getRunRemainingMs(run, now);
-  const status =
-    run.status === 'running'
-      ? 'Running'
-      : run.status === 'paused'
-        ? 'Paused'
-        : 'Paused · final level finished';
-  const title = banner.querySelector('[data-runner-banner-title]');
-  const detail = banner.querySelector('[data-runner-banner-detail]');
-  if (title) {
-    title.textContent = `Level ${level.level} of ${levels.length} · ${level.sb} / ${level.bb}`;
-  }
-  if (detail) {
-    detail.textContent = `${status} · ${formatRunnerClock(remaining)} remaining`;
-  }
-}
-
 function renderTournament() {
   const formState = ensureTournamentForm();
   const speedOptions = SPEED_OPTIONS.map(
     (option) =>
       `<option value="${esc(option.id)}"${option.id === formState.speed ? ' selected' : ''}>${esc(option.label)} (×${option.coefficient})</option>`,
   ).join('');
-  return `${renderTournamentRunnerBanner()}<section class="card">
+  return `<section class="card">
       <div class="card-head">
         <div>
           <h2>Tournament calculator</h2>
@@ -2090,8 +2068,8 @@ function renderTournamentResult(result, playerIds) {
     </div>
     ${renderTournamentWarning(result.warning)}
     ${renderTournamentSummary(starting, deal, levels, totalMinutes, minutesPerLevel)}
-    ${renderChipDeal(deal, playerIds, result.playerCount)}
-    ${renderBlindSchedule(levels, minutesPerLevel, totalMinutes)}`;
+    ${renderBlindSchedule(levels, minutesPerLevel, totalMinutes)}
+    ${renderChipDeal(deal, playerIds, result.playerCount)}`;
 }
 
 function tournamentPlayerIds() {
@@ -2231,8 +2209,8 @@ function renderTournamentFullscreenContent(result) {
       ${renderTournamentWarning(result.warning)}
       ${renderTournamentSummary(starting, deal, levels, totalMinutes, minutesPerLevel)}
       <div class="tournament-fullscreen-grid">
-        ${renderChipDeal(deal, playerIds, result.playerCount)}
         ${renderBlindSchedule(levels, minutesPerLevel, totalMinutes)}
+        ${renderChipDeal(deal, playerIds, result.playerCount)}
       </div>
     </div>`;
 }
@@ -2335,6 +2313,60 @@ function formatRunnerClock(ms) {
     : `${pad2(minutes)}:${pad2(seconds)}`;
 }
 
+function tournamentRunStatusLabel(run) {
+  if (run.status === 'running') return 'Running';
+  if (run.status === 'paused') return 'Paused';
+  return 'Final finished';
+}
+
+function renderRunnerDock(run, now = Date.now()) {
+  if (!run) return '';
+  const levels = run.snapshot.levels;
+  const level = levels[run.levelIndex] || levels[0];
+  const remaining = getRunRemainingMs(run, now);
+  const status = tournamentRunStatusLabel(run);
+  const pauseLabel = run.status === 'paused' ? 'Resume' : 'Pause';
+  const pauseDisabled = run.status === 'finished' ? ' disabled' : '';
+  return `<div class="runner-dock" data-runner-dock data-run-status="${esc(run.status)}">
+      <div class="runner-dock-inner">
+        <div class="runner-dock-summary" title="Tournament runner">
+          <span class="runner-dock-dot" aria-hidden="true"></span>
+          <span class="runner-dock-level" data-runner-dock-level>Level ${esc(String(level.level))}/${levels.length}</span>
+          <span class="runner-dock-blinds" data-runner-dock-blinds>${esc(String(level.sb))} / ${esc(String(level.bb))}</span>
+          <span class="runner-dock-time" data-runner-dock-time aria-label="Time remaining">${formatRunnerClock(remaining)}</span>
+          <span class="runner-dock-status" data-runner-dock-status>${esc(status)}</span>
+        </div>
+        <div class="runner-dock-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="toggle-tournament-pause" data-runner-dock-pause${pauseDisabled}>${pauseLabel}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-tournament-runner">Details</button>
+          <button type="button" class="btn btn-danger btn-sm" data-action="end-tournament-run">End</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function updateTournamentRunnerDock(run = state.tournamentRun, now = Date.now()) {
+  const dock = document.querySelector('[data-runner-dock]');
+  if (!dock || !run) return;
+  const levels = run.snapshot.levels;
+  const level = levels[run.levelIndex] || levels[0];
+  const remaining = getRunRemainingMs(run, now);
+  dock.dataset.runStatus = run.status;
+  const levelEl = dock.querySelector('[data-runner-dock-level]');
+  const blindsEl = dock.querySelector('[data-runner-dock-blinds]');
+  const timeEl = dock.querySelector('[data-runner-dock-time]');
+  const statusEl = dock.querySelector('[data-runner-dock-status]');
+  const pauseEl = dock.querySelector('[data-runner-dock-pause]');
+  if (levelEl) levelEl.textContent = `Level ${level.level}/${levels.length}`;
+  if (blindsEl) blindsEl.textContent = `${level.sb} / ${level.bb}`;
+  if (timeEl) timeEl.textContent = formatRunnerClock(remaining);
+  if (statusEl) statusEl.textContent = tournamentRunStatusLabel(run);
+  if (pauseEl) {
+    pauseEl.textContent = run.status === 'paused' ? 'Resume' : 'Pause';
+    pauseEl.disabled = run.status === 'finished';
+  }
+}
+
 function renderTournamentRunnerContent(run, now = Date.now()) {
   const snapshot = run.snapshot;
   const levels = snapshot.levels;
@@ -2393,8 +2425,8 @@ function renderTournamentRunnerContent(run, now = Date.now()) {
       ${renderTournamentWarning(snapshot.warning)}
       ${renderTournamentSummary(snapshot.starting, snapshot.deal, levels, totalMinutes, snapshot.minutesPerLevel)}
       <div class="tournament-fullscreen-grid">
-        ${renderChipDeal(snapshot.deal, playerIds, snapshot.playerCount)}
         ${renderBlindSchedule(levels, snapshot.minutesPerLevel, totalMinutes, level.level)}
+        ${renderChipDeal(snapshot.deal, playerIds, snapshot.playerCount)}
       </div>
     </div>`;
 }
@@ -2472,8 +2504,28 @@ function handleStartTournamentRun() {
     showToast(result?.error || 'Complete the tournament inputs first.', 'error');
     return;
   }
+  const count = parsePositiveInteger(formState.playerCount);
+  if (!count || count < MIN_PLAYERS || count > MAX_PLAYERS) {
+    showToast(`Choose between ${MIN_PLAYERS} and ${MAX_PLAYERS} players to start the runner.`, 'error');
+    return;
+  }
+  const playerIds = Array.from({ length: count }, (_, index) => {
+    const id = formState.players?.[index];
+    return typeof id === 'string' ? id : '';
+  });
+  const validation = previewMatch(
+    state.data.players,
+    state.data.matches,
+    formState.matchDate || todayLocal(),
+    playerIds,
+    null,
+    null,
+  );
+  if (validation.error) {
+    showToast(validation.error, 'error');
+    return;
+  }
   const snapshot = buildTournamentSnapshot(formState, result);
-  const playerIds = tournamentPlayerIds().map((id) => (typeof id === 'string' ? id : ''));
   let run;
   try {
     run = createTournamentRun(snapshot, Date.now(), { playerIds });
@@ -2507,17 +2559,39 @@ function handleToggleTournamentPause() {
   state.tournamentRun = next;
   persistTournamentRun(next);
   if (state.tournamentRunnerOpen) updateTournamentRunner();
+  updateTournamentRunnerDock(next, Date.now());
   document.getElementById('runner-pause')?.focus();
 }
 
+function scrollToTournamentMatchSection() {
+  const target = document.getElementById('tournament-match');
+  if (!target) return;
+  const topbar = document.querySelector('.topbar');
+  const stickyOffset = (topbar?.getBoundingClientRect().height || 72) + 12;
+  const top = window.scrollY + target.getBoundingClientRect().top - stickyOffset;
+  window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+}
+
+function goToTournamentMatchForFinish() {
+  state.pendingTournamentMatchScroll = true;
+  if (state.tab === 'tournament' && location.hash === '#tournament') render();
+  else location.hash = '#tournament';
+}
+
 function handleEndTournamentRunner() {
-  if (!state.tournamentRun) return;
+  const endedRun = state.tournamentRun;
+  if (!endedRun) return;
   if (!confirm('End this tournament runner? The timer will be discarded.')) return;
   state.tournamentRun = null;
   state.tournamentRunnerAutoOpen = false;
+  if (!state.tournamentForm?.playerCount) {
+    state.tournamentForm = tournamentFormFromRun(endedRun);
+    state.tournamentResult = null;
+  }
   persistTournamentRun(null);
   closeTournamentRunner();
-  if (state.user) render();
+  document.body.classList.remove('tournament-fullscreen-open');
+  if (state.user) goToTournamentMatchForFinish();
 }
 
 function handleTournamentTick(now = Date.now()) {
@@ -2526,14 +2600,14 @@ function handleTournamentTick(now = Date.now()) {
   const { run: next, events } = syncTournamentRun(run, now);
   if (!events.length) {
     if (state.tournamentRunnerOpen) updateTournamentRunnerClock(run, now);
-    else updateTournamentRunnerBanner(run, now);
+    updateTournamentRunnerDock(run, now);
     return;
   }
   state.tournamentRun = next;
   persistTournamentRun(next);
   playTournamentBeeps();
   if (state.tournamentRunnerOpen) updateTournamentRunner();
-  else updateTournamentRunnerBanner(next, now);
+  updateTournamentRunnerDock(next, now);
 }
 
 function renderMatchTournament(tournament, participants) {
@@ -2625,6 +2699,10 @@ function render() {
   appEl.innerHTML = renderApp();
   if (state.tab === 'add' && !state.loading) updateMatchPreview();
   if (state.tab === 'tournament' && !state.loading) updateTournamentOutput();
+  if (state.pendingTournamentMatchScroll && state.tab === 'tournament' && !state.loading) {
+    state.pendingTournamentMatchScroll = false;
+    window.setTimeout(() => scrollToTournamentMatchSection(), 60);
+  }
   if (
     state.user &&
     !state.loading &&
@@ -2857,6 +2935,15 @@ appEl.addEventListener('click', (event) => {
       break;
     case 'open-tournament-runner':
       openTournamentRunner();
+      break;
+    case 'close-tournament-runner':
+      handleCloseTournamentRunner();
+      break;
+    case 'toggle-tournament-pause':
+      handleToggleTournamentPause();
+      break;
+    case 'end-tournament-run':
+      handleEndTournamentRunner();
       break;
     case 'add-tournament-match':
       handleAddTournamentMatch();

@@ -45,7 +45,7 @@ test('runner starts on level 1 with a full countdown and timestamp end', () => {
   const now = 1_000_000;
   const run = createTournamentRun(snapshot(), now, { playerIds: ['p1', 'p2'] });
   assert.equal(run.version, TOURNAMENT_RUN_VERSION);
-  assert.equal(LEVEL_ALERT_BEEPS, 3);
+  assert.equal(LEVEL_ALERT_BEEPS, 5);
   assert.equal(run.levelIndex, 0);
   assert.equal(run.status, 'running');
   assert.equal(run.endsAt, now + LEVEL_MS);

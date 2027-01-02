@@ -1413,17 +1413,110 @@ body.tournament-fullscreen-open {
   max-width: 1160px;
 }
 
-.runner-banner {
+.runner-dock {
+  border-top: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+}
+
+.runner-dock-inner {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 8px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 14px;
   flex-wrap: wrap;
 }
 
-.runner-banner h2 {
-  margin-top: 2px;
-  font-size: 1.05rem;
+.runner-dock-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+}
+
+.runner-dock-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent);
+  flex: none;
+}
+
+.runner-dock[data-run-status='running'] .runner-dock-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: runner-pulse 1.6s ease-in-out infinite;
+}
+
+.runner-dock[data-run-status='paused'] .runner-dock-dot {
+  background: var(--muted);
+  box-shadow: none;
+}
+
+.runner-dock[data-run-status='finished'] .runner-dock-dot {
+  background: var(--warn);
+  box-shadow: none;
+}
+
+@keyframes runner-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.86);
+  }
+}
+
+.runner-dock-level {
+  font-size: 0.88rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.runner-dock-blinds {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.runner-dock-time {
+  font-family: var(--mono);
+  font-size: 1.08rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
+.runner-dock-status {
+  color: var(--warn);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.runner-dock[data-run-status='paused'] .runner-dock-status {
+  color: var(--muted);
+}
+
+.runner-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  flex-wrap: wrap;
 }
 
 .runner-head {
@@ -1444,8 +1537,8 @@ body.tournament-fullscreen-open {
   align-items: center;
   gap: 10px;
   padding: 28px 20px;
-  border-color: var(--accent);
-  background: linear-gradient(180deg, var(--accent-soft), var(--surface));
+  border-color: var(--warn-border);
+  background: linear-gradient(180deg, var(--warn-soft), var(--surface));
   text-align: center;
 }
 
@@ -1455,9 +1548,9 @@ body.tournament-fullscreen-open {
 }
 
 .runner-status {
-  color: var(--accent);
+  color: var(--warn);
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -1487,7 +1580,7 @@ body.tournament-fullscreen-open {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--warn);
   transition: width 0.25s linear;
 }
 
@@ -1721,6 +1814,23 @@ body.tournament-fullscreen-open {
 
   .runner-clock-card {
     padding: 20px 14px;
+  }
+
+  .runner-dock-inner {
+    padding: 8px 14px;
+  }
+
+  .runner-dock-summary {
+    flex-basis: 100%;
+    gap: 8px;
+  }
+
+  .runner-dock-actions {
+    width: 100%;
+  }
+
+  .runner-dock-actions .btn {
+    flex: 1 1 auto;
   }
 }
 

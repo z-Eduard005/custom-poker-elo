@@ -7,7 +7,7 @@
 // `finished`: stopped and paused at 00:00 on the last level.
 
 export const TOURNAMENT_RUN_VERSION = 1;
-export const LEVEL_ALERT_BEEPS = 3;
+export const LEVEL_ALERT_BEEPS = 5;
 
 const STATUSES = ['running', 'paused', 'finished'];
 
