@@ -1327,7 +1327,6 @@ function renderAbout() {
           <h3 class="subhead">How it works</h3>
           <ul class="about-list">
             <li>Each match has <strong>2–9 players</strong>; finishing order determines each player’s score.</li>
-            <li>1st place is always unique. Players who share 2nd place or lower (for example, two players eliminated together in 2nd) split the average of the placement scores for the positions they share.</li>
             <li>Ratings use an Elo formula tuned for table size, from K = 100 heads-up up to K ≈ 154.92 for 9 players.</li>
             <li>Newcomers use K ×1.2 for their own rating change during their first ${PROVISIONAL_GAMES} games; regular players use normal K.</li>
             <li>After ${PROVISIONAL_GAMES} completed games, a newcomer joins the official leaderboard.</li>
