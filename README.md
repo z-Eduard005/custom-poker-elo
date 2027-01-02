@@ -6,6 +6,7 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Full statistics** – leaderboard, selectable player detail (Elo chart, win rate, average finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, optionally ticking **Tie with previous place** when players share a finish (e.g. two players eliminated together for 2nd), and see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
+- **Tournament** – bonus chip deal and blind-schedule calculator: split chip denominations between players (keeping remainders aside), then generate buildable starting blinds and blind levels using the chosen growth speed.
 - **About** – short description of how ratings work (including tied places) and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, ties only when both eliminated players had the exact same stack amount (otherwise the bigger stack takes the higher place even if both were eliminated together), confirmed by the Dictator.
 
 The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
@@ -342,13 +343,16 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` (33 tests covering the variance-stabilized
-K formula, coefficient and rating divider (including normal 20-win and boosted 20-win heads-up
-scenarios), expected score, Largest Remainder rounding for zero-sum and non-zero totals across
-2–9 players, provisional status (5 games), per-participant ×1.2 newcomer boost and accepted
-mixed-match drift, tied-place scoring/validation/preview/history/defensive handling, backdated
-boost flips, ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo and
-defensive handling of corrupted matches).
+Runs the Node built-in test runner against `js/elo.js` and `js/tournament.js` (41 tests). The
+Elo suite covers the variance-stabilized K formula, coefficient and rating divider (including
+normal 20-win and boosted 20-win heads-up scenarios), expected score, Largest Remainder rounding
+for zero-sum and non-zero totals across 2–9 players, provisional status (5 games),
+per-participant ×1.2 newcomer boost and accepted mixed-match drift, tied-place
+scoring/validation/preview/history/defensive handling, backdated boost flips,
+ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo and defensive
+handling of corrupted matches. The tournament suite covers chip dealing/remainders, bounded
+`canMake` chip checks, generated nice blind values, starting blinds, growth-speed schedules,
+buildable blinds with limited chips and validation/error cases.
 
 ---
 
@@ -362,10 +366,12 @@ scripts/build.js        Build script for static hosting: copies app to dist/, ge
 netlify.toml            Netlify config: build command, publish dir, no-store for config.js
 js/
   elo.js                Pure Elo engine: computeMatchDeltas, kFactor, largestRemainderRound, replay, ratingsBefore, previewMatch, K/provisional/newcomer-boost constants
+  tournament.js         Pure tournament calculator: canMake, dealChips, niceSbValues, calculateTournament, speed options
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1
 tests/elo.test.js       Unit tests for the Elo engine
+tests/tournament.test.js Unit tests for the tournament calculator
 .env.example            Template for .env
 ```
 

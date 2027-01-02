@@ -9,6 +9,7 @@ import {
   replay,
   validatePlaces,
 } from './elo.js';
+import { DEFAULT_SPEED, SPEED_OPTIONS, calculateTournament } from './tournament.js';
 
 const appEl = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -30,6 +31,7 @@ const state = {
   editingPlayerId: null,
   editMatchId: null,
   matchForm: null, // { date: 'YYYY-MM-DD', order: [playerId, ...], ties: [boolean, ...] }
+  tournamentForm: null, // { chips: [{ denomination, quantity }], playerCount, minutesPerLevel, speed }
   dataUnsub: null,
 };
 
@@ -93,9 +95,34 @@ function deltaClass(n) {
   return 'delta-zero';
 }
 
+function formatDecimal(value) {
+  const rounded = Math.round(value * 100) / 100;
+  return String(rounded);
+}
+
+function formatClock(totalMinutes) {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}:${pad2(minutes)}`;
+}
+
+function formatDuration(totalMinutes) {
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return `${minutes} min`;
+  return minutes === 0 ? `${hours} h` : `${hours} h ${minutes} min`;
+}
+
+function parsePositiveInteger(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
 function tabFromHash() {
   const tab = location.hash.replace(/^#\/?/, '');
-  return ['stats', 'players', 'add', 'about'].includes(tab) ? tab : 'stats';
+  return ['stats', 'players', 'add', 'tournament', 'about'].includes(tab) ? tab : 'stats';
 }
 
 function playerName(id) {
@@ -287,6 +314,34 @@ function syncMatchFormFromDom() {
   // 1st place is always unique; ties are only allowed from 2nd place downward.
   state.matchForm.ties[0] = false;
   if (state.matchForm.ties.length > 1) state.matchForm.ties[1] = false;
+}
+
+function ensureTournamentForm() {
+  if (!state.tournamentForm) {
+    state.tournamentForm = {
+      chips: [{ denomination: '', quantity: '' }],
+      playerCount: '',
+      minutesPerLevel: '',
+      speed: DEFAULT_SPEED,
+    };
+  }
+  return state.tournamentForm;
+}
+
+function syncTournamentFormFromDom() {
+  if (!state.tournamentForm) return;
+  const formEl = document.getElementById('tournament-form');
+  if (!formEl) return;
+  state.tournamentForm.chips = [...formEl.querySelectorAll('.chip-row')].map((rowEl) => ({
+    denomination: rowEl.querySelector('.chip-denomination')?.value ?? '',
+    quantity: rowEl.querySelector('.chip-quantity')?.value ?? '',
+  }));
+  const playersEl = formEl.querySelector('#tournament-players');
+  const minutesEl = formEl.querySelector('#tournament-minutes');
+  const speedEl = formEl.querySelector('#tournament-speed');
+  if (playersEl) state.tournamentForm.playerCount = playersEl.value;
+  if (minutesEl) state.tournamentForm.minutesPerLevel = minutesEl.value;
+  if (speedEl) state.tournamentForm.speed = speedEl.value;
 }
 
 function goStats() {
@@ -651,6 +706,25 @@ async function handleMatchSubmit(form) {
   }
 }
 
+function handleAddChip() {
+  syncTournamentFormFromDom();
+  const formState = ensureTournamentForm();
+  formState.chips.push({ denomination: '', quantity: '' });
+  render();
+  const inputs = document.querySelectorAll('.chip-denomination');
+  inputs[inputs.length - 1]?.focus();
+}
+
+function handleRemoveChip(index) {
+  syncTournamentFormFromDom();
+  const formState = state.tournamentForm;
+  if (!formState || formState.chips.length <= 1) return;
+  formState.chips.splice(index, 1);
+  render();
+  const rows = document.querySelectorAll('.chip-row');
+  rows[Math.min(index, rows.length - 1)]?.querySelector('.chip-denomination')?.focus();
+}
+
 async function handleDeleteMatch(id) {
   const match = state.data.matches[id];
   if (!match) return;
@@ -814,6 +888,7 @@ function renderShell(content) {
           ${tabLink('stats', 'Full statistics')}
           ${tabLink('players', 'Players')}
           ${tabLink('add', 'Add match')}
+          ${tabLink('tournament', 'Tournament')}
           ${tabLink('about', 'About')}
         </nav>
         <div class="account">
@@ -1313,6 +1388,162 @@ function renderAddMatch() {
   </section>`;
 }
 
+function renderChipRow(index, row, count) {
+  const removeDisabled = count <= 1 ? ' disabled' : '';
+  return `<div class="chip-row">
+      <input id="chip-denom-${index}" class="chip-denomination" data-index="${index}" type="number" min="1" step="1" inputmode="numeric" placeholder="Denomination" aria-label="Chip denomination ${index + 1}" value="${esc(row.denomination)}" />
+      <input id="chip-qty-${index}" class="chip-quantity" data-index="${index}" type="number" min="1" step="1" inputmode="numeric" placeholder="Quantity" aria-label="Chip quantity ${index + 1}" value="${esc(row.quantity)}" />
+      <button type="button" class="icon-btn" data-action="remove-chip" data-index="${index}" aria-label="Remove chip row ${index + 1}" title="Remove chip row"${removeDisabled}>×</button>
+    </div>`;
+}
+
+function renderTournament() {
+  const formState = ensureTournamentForm();
+  const speedOptions = SPEED_OPTIONS.map(
+    (option) =>
+      `<option value="${esc(option.id)}"${option.id === formState.speed ? ' selected' : ''}>${esc(option.label)} (×${option.coefficient})</option>`,
+  ).join('');
+  return `<section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Tournament calculator</h2>
+          <p class="muted small">Enter your chips, players and level time to build a suggested blind schedule.</p>
+        </div>
+      </div>
+      <form id="tournament-form" class="tournament-form" novalidate>
+        <div class="field" role="group" aria-label="Chips">
+          <label>Chips</label>
+          <div class="chip-rows" id="chip-rows">
+            ${formState.chips.map((row, idx) => renderChipRow(idx, row, formState.chips.length)).join('')}
+          </div>
+          <div class="places-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="add-chip">+ Add chip</button>
+            <span class="hint">Positive whole numbers; each denomination can appear once.</span>
+          </div>
+        </div>
+        <div class="tournament-settings">
+          <div class="field">
+            <label for="tournament-players">Number of players</label>
+            <input id="tournament-players" type="number" min="2" step="1" inputmode="numeric" placeholder="e.g. 6" value="${esc(formState.playerCount)}" />
+          </div>
+          <div class="field">
+            <label for="tournament-minutes">Minutes per blind level</label>
+            <input id="tournament-minutes" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 20" value="${esc(formState.minutesPerLevel)}" />
+          </div>
+          <div class="field">
+            <label for="tournament-speed">Blind growth speed</label>
+            <select id="tournament-speed">${speedOptions}</select>
+          </div>
+        </div>
+      </form>
+    </section>
+    <div id="tournament-output" class="tournament-output" aria-live="polite"></div>`;
+}
+
+function renderTournamentResult(result) {
+  if (!result.deal) {
+    return `<section class="card"><p class="preview-empty">${esc(result.error)}</p></section>`;
+  }
+  const { deal } = result;
+  const dealCard = `<section class="card">
+      <div class="card-head">
+        <h2>Chip deal</h2>
+        <span class="muted small">Stack value S = ${esc(formatDecimal(deal.stackValue))}</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table tournament-table">
+          <thead>
+            <tr>
+              <th>Denomination</th>
+              <th class="num">Per player</th>
+              <th class="num">Set aside</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${deal.perPlayer
+              .map(
+                (chip, index) => `<tr>
+                  <td>${formatDecimal(chip.value)}</td>
+                  <td class="num">${chip.count}</td>
+                  <td class="num">${deal.setAside[index].count}</td>
+                </tr>`,
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+  if (result.error) {
+    return `<section class="card"><p class="preview-empty">${esc(result.error)}</p></section>${dealCard}`;
+  }
+
+  const { starting, levels, totalMinutes } = result;
+  const summary = `<section class="summary-grid">
+      <div class="card stat-card">
+        <span class="stat-label">Starting blinds</span>
+        <strong class="stat-value">${starting.sb} / ${starting.bb}</strong>
+        <span class="stat-sub">small blind / big blind</span>
+      </div>
+      <div class="card stat-card">
+        <span class="stat-label">Starting stack</span>
+        <strong class="stat-value">${esc(formatDecimal(starting.stackBb))} BB</strong>
+        <span class="stat-sub">${esc(formatDecimal(deal.stackValue))} chips per player</span>
+      </div>
+      <div class="card stat-card">
+        <span class="stat-label">Approx. duration</span>
+        <strong class="stat-value">${esc(formatDuration(totalMinutes))}</strong>
+        <span class="stat-sub">${levels.length} levels × ${result.minutesPerLevel} min</span>
+      </div>
+    </section>`;
+  const scheduleCard = `<section class="card">
+      <div class="card-head">
+        <h2>Blind schedule</h2>
+        <span class="muted small">${levels.length} ${levels.length === 1 ? 'level' : 'levels'}</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table tournament-table">
+          <thead>
+            <tr>
+              <th class="num">Level</th>
+              <th class="num">SB / BB</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${levels
+              .map(
+                (level) => `<tr>
+                  <td class="num">${level.level}</td>
+                  <td class="num"><strong>${level.sb} / ${level.bb}</strong></td>
+                  <td>${formatClock(level.startMinutes)} – ${formatClock(level.endMinutes)}</td>
+                </tr>`,
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint table-hint">Time is shown from the start to the end of each level. Approximate total duration: ${esc(formatDuration(totalMinutes))} (${levels.length} × ${result.minutesPerLevel} min).</p>
+    </section>`;
+  return `${summary}${dealCard}${scheduleCard}`;
+}
+
+function updateTournamentOutput() {
+  const outputEl = document.getElementById('tournament-output');
+  if (!outputEl || !state.tournamentForm) return;
+  const formState = state.tournamentForm;
+  const speedOption = SPEED_OPTIONS.find((option) => option.id === formState.speed);
+  const result = calculateTournament({
+    chips: formState.chips.map((row) => ({
+      denomination: parsePositiveInteger(row.denomination),
+      quantity: parsePositiveInteger(row.quantity),
+    })),
+    playerCount: parsePositiveInteger(formState.playerCount),
+    minutesPerLevel: parsePositiveInteger(formState.minutesPerLevel),
+    speed: speedOption?.coefficient,
+  });
+  outputEl.innerHTML = renderTournamentResult(result);
+}
+
 function renderAbout() {
   return `<section class="card">
       <div class="card-head">
@@ -1351,6 +1582,7 @@ function renderApp() {
   if (state.loading) content = renderLoading();
   else if (state.tab === 'players') content = renderPlayers();
   else if (state.tab === 'add') content = renderAddMatch();
+  else if (state.tab === 'tournament') content = renderTournament();
   else if (state.tab === 'about') content = renderAbout();
   else content = renderStats();
   return renderShell(content);
@@ -1375,6 +1607,7 @@ function render() {
   }
   appEl.innerHTML = renderApp();
   if (state.tab === 'add' && !state.loading) updateMatchPreview();
+  if (state.tab === 'tournament' && !state.loading) updateTournamentOutput();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1404,6 +1637,21 @@ function handleMatchFieldEvent(event) {
     state.matchForm.ties[0] = false;
     if (state.matchForm.ties.length > 1) state.matchForm.ties[1] = false;
     updateMatchPreview();
+  }
+}
+
+function handleTournamentFieldEvent(event) {
+  const target = event.target;
+  if (!state.tournamentForm || !target?.classList) return;
+  if (
+    target.classList.contains('chip-denomination') ||
+    target.classList.contains('chip-quantity') ||
+    target.id === 'tournament-players' ||
+    target.id === 'tournament-minutes' ||
+    target.id === 'tournament-speed'
+  ) {
+    syncTournamentFormFromDom();
+    updateTournamentOutput();
   }
 }
 
@@ -1445,6 +1693,12 @@ appEl.addEventListener('click', (event) => {
     case 'remove-place':
       handleRemovePlace(Number(target.dataset.index));
       break;
+    case 'add-chip':
+      handleAddChip();
+      break;
+    case 'remove-chip':
+      handleRemoveChip(Number(target.dataset.index));
+      break;
     case 'edit-player':
       state.editingPlayerId = id;
       render();
@@ -1480,11 +1734,17 @@ appEl.addEventListener('submit', (event) => {
   } else if (form.id === 'match-form') {
     event.preventDefault();
     handleMatchSubmit(form);
+  } else if (form.id === 'tournament-form') {
+    event.preventDefault();
+    syncTournamentFormFromDom();
+    updateTournamentOutput();
   }
 });
 
 appEl.addEventListener('input', handleMatchFieldEvent);
 appEl.addEventListener('change', handleMatchFieldEvent);
+appEl.addEventListener('input', handleTournamentFieldEvent);
+appEl.addEventListener('change', handleTournamentFieldEvent);
 window.addEventListener('hashchange', handleRoute);
 
 /* ------------------------------------------------------------------ */

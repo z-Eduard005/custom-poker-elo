@@ -1166,6 +1166,47 @@ input::placeholder {
   flex-wrap: wrap;
 }
 
+/* ---------- Tournament calculator ---------- */
+
+.tournament-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.chip-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chip-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 10px;
+}
+
+.chip-row .icon-btn {
+  height: 40px;
+}
+
+.tournament-settings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tournament-output {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.tournament-output:empty {
+  display: none;
+}
+
 /* ---------- About ---------- */
 
 .about-lead {
@@ -1321,6 +1362,10 @@ input::placeholder {
   .about-grid {
     grid-template-columns: 1fr;
   }
+
+  .tournament-settings {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 620px) {
@@ -1355,6 +1400,15 @@ input::placeholder {
   .place-row {
     grid-template-columns: 48px minmax(0, 1fr) 36px;
     gap: 8px;
+  }
+
+  .chip-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 36px;
+    gap: 8px;
+  }
+
+  .chip-row .icon-btn {
+    width: 36px;
   }
 
   .icon-btn {
