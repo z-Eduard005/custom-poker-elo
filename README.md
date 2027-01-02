@@ -6,7 +6,7 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Full statistics** – leaderboard, selectable player detail (Elo chart, win rate, average finish, peak/lowest Elo, biggest gain/loss, match log) and the match history with edit/delete (showing the latest 5 matches, with **Show more** to reveal 5 more at a time).
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, optionally ticking **Tie with previous place** when players share a finish (e.g. two players eliminated together for 2nd), and see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
-- **Tournament** – bonus chip deal and blind-schedule calculator: split chip denominations between players (keeping remainders aside), generate buildable starting blinds and blind levels using the chosen growth speed and configurable minimum stack (default 100 BB), fall back to non-standard buildable blinds with a yellow warning when the nice ladder cannot be formed, show a fullscreen table view, optionally save the tournament setup with a match via the player chooser and **Add this match** (shown later in match history with the starting blinds), edit the saved chips/settings later from **Edit**, and save/load up to 3 chip patterns in the browser via the **Save** / **Load** buttons (both in the calculator and while editing a tournament match).
+- **Tournament** – bonus chip deal and blind-schedule calculator: split chip denominations between players (keeping remainders aside), generate buildable starting blinds and blind levels using the chosen growth speed and configurable minimum stack (default 100 BB), fall back to non-standard buildable blinds with a yellow warning when the nice ladder cannot be formed, show a fullscreen table view, optionally save the tournament setup with a match via the player chooser and **Add this match** (shown later in match history with the starting blinds), edit the saved chips/settings later from **Edit**, and save/load up to 3 chip patterns in the browser via the **Save** / **Load** buttons (both in the calculator and while editing a tournament match). Start the tournament runner from a valid calculator setup to open a fullscreen overlay with the full tournament data, current level and blind countdown, and play three beeps at each level end before automatically starting the next level; the runner supports pause/resume, stops and stays paused after the final level, keeps running on an absolute timestamp while the app is closed, stores the active run in `localStorage`, and automatically reopens fullscreen when the app is reopened.
 - **About** – short description of how ratings work (including tied places) and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, ties only when both eliminated players had the exact same stack amount (otherwise the bigger stack takes the higher place even if both were eliminated together), confirmed by the Dictator.
 
 The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
@@ -343,7 +343,8 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` and `js/tournament.js` (45 tests). The
+Runs the Node built-in test runner against `js/elo.js`, `js/tournament.js` and
+`js/tournament-clock.js` (53 tests). The
 Elo suite covers the variance-stabilized K formula, coefficient and rating divider (including
 normal 20-win and boosted 20-win heads-up scenarios), expected score, Largest Remainder rounding
 for zero-sum and non-zero totals across 2–9 players, provisional status (5 games),
@@ -354,6 +355,9 @@ handling of corrupted matches. The tournament suite covers chip dealing/remainde
 `canMake` chip checks, generated nice blind values, starting blinds, configurable minimum stack,
 growth-speed schedules, non-nice fallback schedules with warnings, buildable blinds with limited
 chips, chip-pattern validation/sanitizing for the 3 browser-saved slots and validation/error cases.
+The tournament-clock suite covers starting a runner, automatic level advance, multi-level catch-up
+after the app was closed, final-level stop/pause behavior, pause/resume timing, boundary pausing,
+run sanitization and invalid snapshot rejection.
 
 ---
 
@@ -368,11 +372,13 @@ netlify.toml            Netlify config: build command, publish dir, no-store for
 js/
   elo.js                Pure Elo engine: computeMatchDeltas, kFactor, largestRemainderRound, replay, ratingsBefore, previewMatch, K/provisional/newcomer-boost constants
   tournament.js         Pure tournament calculator: canMake, dealChips, niceSbValues, calculateTournament, chip-pattern helpers, speed options, min-stack default
+  tournament-clock.js   Pure tournament runner clock: absolute-timestamp countdown, level advance, pause/resume, finished state, run sanitizer
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1
 tests/elo.test.js       Unit tests for the Elo engine
 tests/tournament.test.js Unit tests for the tournament calculator
+tests/tournament-clock.test.js Unit tests for the tournament runner clock
 .env.example            Template for .env
 ```
 

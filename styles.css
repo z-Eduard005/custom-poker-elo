@@ -1330,6 +1330,13 @@ input::placeholder {
   flex-wrap: wrap;
 }
 
+.tournament-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .tournament-table .chips-cell {
   white-space: normal;
   min-width: 160px;
@@ -1400,6 +1407,119 @@ body.tournament-fullscreen-open {
 
 .tournament-fullscreen .summary-grid {
   gap: 16px;
+}
+
+.tournament-runner .tournament-fullscreen-inner {
+  max-width: 1160px;
+}
+
+.runner-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.runner-banner h2 {
+  margin-top: 2px;
+  font-size: 1.05rem;
+}
+
+.runner-head {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.runner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.runner-clock-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 20px;
+  border-color: var(--accent);
+  background: linear-gradient(180deg, var(--accent-soft), var(--surface));
+  text-align: center;
+}
+
+.runner-clock-card.is-paused {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.runner-status {
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.runner-clock-card.is-paused .runner-status {
+  color: var(--muted);
+}
+
+.runner-time {
+  font-family: var(--mono);
+  font-size: clamp(3rem, 12vw, 6.5rem);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.06em;
+  line-height: 1;
+}
+
+.runner-progress {
+  width: min(100%, 520px);
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.runner-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}
+
+.runner-clock-card.is-paused .runner-progress-fill {
+  background: var(--muted);
+}
+
+.runner-blinds {
+  color: var(--muted);
+  font-size: 1.2rem;
+}
+
+.runner-blinds strong {
+  margin-left: 4px;
+  color: var(--text);
+  font-size: 1.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.runner-next,
+.runner-meta {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.runner-meta {
+  font-size: 0.8rem;
+}
+
+.tournament-table tr.active-level td {
+  background: var(--accent-soft);
+  font-weight: 700;
 }
 
 /* ---------- Match tournament details ---------- */
@@ -1597,6 +1717,10 @@ body.tournament-fullscreen-open {
 
   .tournament-fullscreen-grid {
     grid-template-columns: 1fr;
+  }
+
+  .runner-clock-card {
+    padding: 20px 14px;
   }
 }
 
