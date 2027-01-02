@@ -294,7 +294,7 @@ function resetMatchForm() {
 
 function ensureMatchForm() {
   if (state.matchForm) return;
-  state.matchForm = { date: todayLocal(), order: ['', ''], ties: [false, false] };
+  state.matchForm = { date: todayLocal(), order: ['', ''], ties: [false, false], tournamentForm: null };
 }
 
 // Convert per-row tie flags (row i tied with the previous row) into competition
@@ -549,6 +549,9 @@ function startEditMatch(id) {
     date: typeof match.date === 'string' ? match.date : todayLocal(),
     order: [...order],
     ties: tiesFromPlaces(storedPlaces, order.length),
+    tournamentForm: isValidTournamentSnapshot(match.tournament)
+      ? tournamentFormFromSnapshot(match.tournament)
+      : null,
   };
   if (location.hash === '#add') {
     state.tab = 'add';
@@ -556,6 +559,56 @@ function startEditMatch(id) {
   } else {
     location.hash = '#add';
   }
+}
+
+function isValidTournamentSnapshot(tournament) {
+  return Boolean(
+    tournament &&
+      typeof tournament === 'object' &&
+      tournament.deal &&
+      Array.isArray(tournament.deal.perPlayer) &&
+      Array.isArray(tournament.levels) &&
+      tournament.starting &&
+      typeof tournament.minutesPerLevel === 'number',
+  );
+}
+
+function chipsFromTournamentSnapshot(tournament) {
+  if (Array.isArray(tournament.chips) && tournament.chips.length) {
+    return tournament.chips.map((row) => ({
+      denomination: row?.denomination == null ? '' : String(row.denomination),
+      quantity: row?.quantity == null ? '' : String(row.quantity),
+    }));
+  }
+  const deal = tournament.deal || {};
+  const perPlayer = Array.isArray(deal.perPlayer) ? deal.perPlayer : [];
+  const setAside = Array.isArray(deal.setAside) ? deal.setAside : [];
+  const playerCount = Number(tournament.playerCount) || 0;
+  const rows = perPlayer.map((chip) => {
+    const value = Number(chip?.value);
+    const perPlayerCount = Number(chip?.count) || 0;
+    const aside = setAside.find((entry) => Number(entry?.value) === value);
+    const total = perPlayerCount * playerCount + (Number(aside?.count) || 0);
+    return {
+      denomination: value > 0 ? String(value) : '',
+      quantity: total > 0 ? String(total) : '',
+    };
+  });
+  return rows.length ? rows : [{ denomination: '', quantity: '' }];
+}
+
+function tournamentFormFromSnapshot(tournament) {
+  const speed =
+    SPEED_OPTIONS.find((option) => option.id === tournament.speed)?.id ||
+    SPEED_OPTIONS.find((option) => option.coefficient === tournament.speedCoefficient)?.id ||
+    DEFAULT_SPEED;
+  return {
+    chips: chipsFromTournamentSnapshot(tournament),
+    minutesPerLevel: tournament.minutesPerLevel == null ? '' : String(tournament.minutesPerLevel),
+    minStackBb:
+      tournament.minStackBb == null ? String(DEFAULT_MIN_STACK_BB) : String(tournament.minStackBb),
+    speed,
+  };
 }
 
 function editMatchFromState() {
@@ -580,12 +633,58 @@ function updatePlaceRowLabels(formEl, places) {
   });
 }
 
+function syncEditTournamentFromDom() {
+  const formState = state.matchForm;
+  const tournamentForm = formState?.tournamentForm;
+  if (!tournamentForm) return;
+  const section = document.getElementById('edit-tournament-section');
+  if (!section) return;
+  const chipRows = [...section.querySelectorAll('.chip-row')];
+  if (chipRows.length) {
+    tournamentForm.chips = chipRows.map((rowEl) => ({
+      denomination: rowEl.querySelector('.chip-denomination')?.value ?? '',
+      quantity: rowEl.querySelector('.chip-quantity')?.value ?? '',
+    }));
+  }
+  const minutesEl = section.querySelector('#edit-tournament-minutes');
+  const minStackEl = section.querySelector('#edit-tournament-min-stack');
+  const speedEl = section.querySelector('#edit-tournament-speed');
+  if (minutesEl) tournamentForm.minutesPerLevel = minutesEl.value;
+  if (minStackEl) tournamentForm.minStackBb = minStackEl.value;
+  if (speedEl) tournamentForm.speed = speedEl.value;
+}
+
+function calculateEditTournamentResult() {
+  const formState = state.matchForm;
+  const tournamentForm = formState?.tournamentForm;
+  if (!tournamentForm) return null;
+  const speedOption = SPEED_OPTIONS.find((option) => option.id === tournamentForm.speed);
+  return calculateTournament({
+    chips: tournamentForm.chips.map((row) => ({
+      denomination: parsePositiveInteger(row.denomination),
+      quantity: parsePositiveInteger(row.quantity),
+    })),
+    playerCount: formState.order.length,
+    minutesPerLevel: parsePositiveInteger(tournamentForm.minutesPerLevel),
+    minStackBb: parsePositiveInteger(tournamentForm.minStackBb),
+    speed: speedOption?.coefficient,
+  });
+}
+
+function updateEditTournamentPreview(result) {
+  const outputEl = document.getElementById('edit-tournament-preview');
+  if (!outputEl || !state.matchForm?.tournamentForm) return;
+  outputEl.innerHTML = renderEditTournamentPreview(result, state.matchForm.order.length);
+}
+
 function updateMatchPreview() {
   const previewEl = document.getElementById('match-preview');
   const formEl = document.getElementById('match-form');
   if (!previewEl || !formEl || !state.matchForm) return;
   const formState = state.matchForm;
   const saveBtn = document.getElementById('save-match');
+  const editTournamentResult = formState.tournamentForm ? calculateEditTournamentResult() : null;
+  if (formState.tournamentForm) updateEditTournamentPreview(editTournamentResult);
 
   const selects = [...formEl.querySelectorAll('.place-select')];
   const counts = {};
@@ -614,7 +713,7 @@ function updateMatchPreview() {
     if (saveBtn) saveBtn.disabled = true;
     return;
   }
-  if (saveBtn) saveBtn.disabled = false;
+  if (saveBtn) saveBtn.disabled = Boolean(editTournamentResult?.error);
 
   const formatK = (value) => String(Number(value.toFixed(2)));
   const boostedK = result.baseK * CALIBRATION_MULTIPLIER;
@@ -672,6 +771,7 @@ function updateMatchPreview() {
 
 function handleAddPlace() {
   syncMatchFormFromDom();
+  syncEditTournamentFromDom();
   if (!state.matchForm || state.matchForm.order.length >= MAX_PLAYERS) return;
   state.matchForm.order.push('');
   state.matchForm.ties.push(false);
@@ -681,6 +781,7 @@ function handleAddPlace() {
 
 function handleRemovePlace(index) {
   syncMatchFormFromDom();
+  syncEditTournamentFromDom();
   if (!state.matchForm || state.matchForm.order.length <= MIN_PLAYERS) return;
   const count = state.matchForm.order.length;
   const places = placesFromTies(state.matchForm.ties, count);
@@ -694,8 +795,31 @@ function handleRemovePlace(index) {
   document.getElementById(`place-${nextIndex}`)?.focus();
 }
 
+function handleAddEditChip() {
+  syncMatchFormFromDom();
+  syncEditTournamentFromDom();
+  const tournamentForm = state.matchForm?.tournamentForm;
+  if (!tournamentForm) return;
+  tournamentForm.chips.push({ denomination: '', quantity: '' });
+  render();
+  const inputs = document.querySelectorAll('#edit-chip-rows .chip-denomination');
+  inputs[inputs.length - 1]?.focus();
+}
+
+function handleRemoveEditChip(index) {
+  syncMatchFormFromDom();
+  syncEditTournamentFromDom();
+  const tournamentForm = state.matchForm?.tournamentForm;
+  if (!tournamentForm || tournamentForm.chips.length <= 1) return;
+  tournamentForm.chips.splice(index, 1);
+  render();
+  const rows = document.querySelectorAll('#edit-chip-rows .chip-row');
+  rows[Math.min(index, rows.length - 1)]?.querySelector('.chip-denomination')?.focus();
+}
+
 async function handleMatchSubmit(form) {
   syncMatchFormFromDom();
+  syncEditTournamentFromDom();
   const formState = state.matchForm;
   if (!formState) return;
   const editId = state.editMatchId;
@@ -713,6 +837,16 @@ async function handleMatchSubmit(form) {
     showToast(result.error, 'error');
     return;
   }
+  let tournamentSnapshot = null;
+  if (formState.tournamentForm) {
+    const tournamentResult = calculateEditTournamentResult();
+    if (!tournamentResult || tournamentResult.error) {
+      showToast(tournamentResult?.error || 'Complete the tournament inputs first.', 'error');
+      updateMatchPreview();
+      return;
+    }
+    tournamentSnapshot = buildTournamentSnapshot(formState.tournamentForm, tournamentResult);
+  }
   const saveBtn = document.getElementById('save-match');
   const originalLabel = saveBtn ? saveBtn.textContent : '';
   if (saveBtn) {
@@ -722,11 +856,13 @@ async function handleMatchSubmit(form) {
   try {
     const savedPlaces = hasTies ? places : null;
     if (editId) {
-      await state.backend.updateMatch(editId, {
+      const patch = {
         date: formState.date,
         order: [...formState.order],
         places: savedPlaces,
-      });
+      };
+      if (tournamentSnapshot) patch.tournament = tournamentSnapshot;
+      await state.backend.updateMatch(editId, patch);
     } else {
       await state.backend.addMatch({
         date: formState.date,
@@ -1450,7 +1586,9 @@ function renderAddMatch() {
         <h2>${editing ? 'Edit match' : 'Add new match'}</h2>
         <p class="muted small">${
           editing
-            ? 'Change the date or finishing order. Every affected match is recalculated automatically.'
+            ? `Change the date, finishing order${
+                formState.tournamentForm ? ' or tournament setup' : ''
+              }. Every affected match is recalculated automatically.`
             : 'Pick the date, then choose players in finishing order — 1st place first.'
         }</p>
       </div>
@@ -1488,16 +1626,84 @@ function renderAddMatch() {
         ${editing ? '<button type="button" class="btn btn-secondary" data-action="cancel-edit-match">Cancel</button>' : ''}
       </div>
     </form>
-  </section>`;
+  </section>${editing ? renderEditTournamentSection(formState) : ''}`;
 }
 
-function renderChipRow(index, row, count) {
+function renderChipRow(index, row, count, options = {}) {
+  const { idPrefix = 'chip', removeAction = 'remove-chip' } = options;
   const removeDisabled = count <= 1 ? ' disabled' : '';
   return `<div class="chip-row">
-      <input id="chip-denom-${index}" class="chip-denomination" data-index="${index}" type="number" min="1" step="1" inputmode="numeric" placeholder="Denomination" aria-label="Chip denomination ${index + 1}" value="${esc(row.denomination)}" />
-      <input id="chip-qty-${index}" class="chip-quantity" data-index="${index}" type="number" min="1" step="1" inputmode="numeric" placeholder="Quantity" aria-label="Chip quantity ${index + 1}" value="${esc(row.quantity)}" />
-      <button type="button" class="icon-btn" data-action="remove-chip" data-index="${index}" aria-label="Remove chip row ${index + 1}" title="Remove chip row"${removeDisabled}>×</button>
+      <input id="${esc(idPrefix)}-denom-${index}" class="chip-denomination" data-index="${index}" type="number" min="1" step="1" inputmode="numeric" placeholder="Denomination" aria-label="Chip denomination ${index + 1}" value="${esc(row.denomination)}" />
+      <input id="${esc(idPrefix)}-qty-${index}" class="chip-quantity" data-index="${index}" type="number" min="1" step="1" inputmode="numeric" placeholder="Quantity" aria-label="Chip quantity ${index + 1}" value="${esc(row.quantity)}" />
+      <button type="button" class="icon-btn" data-action="${esc(removeAction)}" data-index="${index}" aria-label="Remove chip row ${index + 1}" title="Remove chip row"${removeDisabled}>×</button>
     </div>`;
+}
+
+function renderEditTournamentPreview(result, playerCount) {
+  if (!result) return '';
+  if (result.error) {
+    return `<p class="form-error" role="alert">${esc(result.error)}</p>`;
+  }
+  const speedLabel = SPEED_OPTIONS.find((option) => option.coefficient === result.speed)?.label || '';
+  return `${renderTournamentWarning(result.warning)}
+    ${renderTournamentSummary(result.starting, result.deal, result.levels, result.totalMinutes, result.minutesPerLevel)}
+    <p class="hint">${esc(playerCount)} players from this match · ${esc(speedLabel)} blind growth · min. ${esc(
+      String(result.minStackBb),
+    )} BB. The full chip deal and blind schedule update in match history when saved.</p>`;
+}
+
+function renderEditTournamentSection(formState) {
+  const tournamentForm = formState.tournamentForm;
+  if (!tournamentForm) return '';
+  const speedOptions = SPEED_OPTIONS.map(
+    (option) =>
+      `<option value="${esc(option.id)}"${option.id === tournamentForm.speed ? ' selected' : ''}>${esc(option.label)} (×${option.coefficient})</option>`,
+  ).join('');
+  const result = calculateEditTournamentResult();
+  return `<section class="card edit-tournament-card" id="edit-tournament-section">
+      <div class="card-head">
+        <div>
+          <h2>Tournament setup</h2>
+          <p class="muted small">Edit the saved chips and blind settings. Player count follows the match places (${formState.order.length}); starting blinds and schedule are recalculated automatically.</p>
+        </div>
+      </div>
+      <div class="tournament-form">
+        <div class="field" role="group" aria-label="Chips">
+          <label>Chips</label>
+          <div class="chip-rows" id="edit-chip-rows">
+            ${tournamentForm.chips
+              .map((row, idx) =>
+                renderChipRow(idx, row, tournamentForm.chips.length, {
+                  idPrefix: 'edit-chip',
+                  removeAction: 'remove-edit-chip',
+                }),
+              )
+              .join('')}
+          </div>
+          <div class="places-actions chip-actions">
+            <div class="chip-action-buttons">
+              <button type="button" class="btn btn-secondary btn-sm" data-action="add-edit-chip">+ Add chip</button>
+            </div>
+            <span class="hint">Positive whole numbers; each denomination can appear once.</span>
+          </div>
+        </div>
+        <div class="tournament-settings edit-tournament-settings">
+          <div class="field">
+            <label for="edit-tournament-minutes">Minutes per blind level</label>
+            <input id="edit-tournament-minutes" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 20" value="${esc(tournamentForm.minutesPerLevel)}" />
+          </div>
+          <div class="field">
+            <label for="edit-tournament-min-stack">Min. stack (BB)</label>
+            <input id="edit-tournament-min-stack" type="number" min="1" step="1" inputmode="numeric" placeholder="100" value="${esc(tournamentForm.minStackBb)}" />
+          </div>
+          <div class="field">
+            <label for="edit-tournament-speed">Blind growth speed</label>
+            <select id="edit-tournament-speed">${speedOptions}</select>
+          </div>
+        </div>
+        <div id="edit-tournament-preview" class="tournament-output" aria-live="polite">${renderEditTournamentPreview(result, formState.order.length)}</div>
+      </div>
+    </section>`;
 }
 
 function formatChipPattern(rows) {
@@ -1767,8 +1973,7 @@ function renderTournamentMatchSection(result) {
     </section>`;
 }
 
-function buildTournamentSnapshot(result) {
-  const formState = state.tournamentForm;
+function buildTournamentSnapshot(formState, result) {
   const speedOption = SPEED_OPTIONS.find((option) => option.id === formState.speed);
   const deal = result.deal;
   return {
@@ -1893,28 +2098,23 @@ function closeTournamentFullscreen(exitFullscreen = true) {
 }
 
 function renderMatchTournament(tournament, participants) {
-  if (!tournament || typeof tournament !== 'object') return '';
+  if (!isValidTournamentSnapshot(tournament)) return '';
   const deal = tournament.deal;
   const levels = tournament.levels;
   const starting = tournament.starting;
-  if (
-    !deal ||
-    !Array.isArray(deal.perPlayer) ||
-    !Array.isArray(levels) ||
-    !starting ||
-    typeof tournament.minutesPerLevel !== 'number'
-  ) {
-    return '';
-  }
   const playerIds = (participants || []).map((row) => row.id);
   const speedLabel =
     tournament.speedCoefficient != null
       ? `${SPEED_OPTIONS.find((option) => option.coefficient === tournament.speedCoefficient)?.label || 'Custom'} (×${tournament.speedCoefficient})`
       : '';
+  const stackInfo =
+    typeof starting.stackBb === 'number' && typeof deal.stackValue === 'number'
+      ? ` · Starting stack: <strong>${esc(formatDecimal(starting.stackBb))} BB</strong> (${esc(formatDecimal(deal.stackValue))} chips per player)`
+      : '';
   return `<details class="match-tournament">
-      <summary>Tournament table · ${starting.sb}/${starting.bb} · ${levels.length} ${levels.length === 1 ? 'level' : 'levels'} · ${esc(formatDuration(tournament.totalMinutes ?? levels.length * tournament.minutesPerLevel))}</summary>
+      <summary>Tournament table · Starting blinds ${starting.sb} / ${starting.bb} · ${levels.length} ${levels.length === 1 ? 'level' : 'levels'} · ${esc(formatDuration(tournament.totalMinutes ?? levels.length * tournament.minutesPerLevel))}</summary>
       <div class="match-tournament-body">
-        <p class="hint">${esc(tournament.minutesPerLevel)} min levels${speedLabel ? ` · ${esc(speedLabel)}` : ''}${tournament.minStackBb ? ` · min. ${esc(tournament.minStackBb)} BB` : ''} · approx. duration ${esc(formatDuration(tournament.totalMinutes ?? levels.length * tournament.minutesPerLevel))}</p>
+        <p class="hint"><strong>Starting blinds: ${starting.sb} / ${starting.bb}</strong> (SB / BB)${stackInfo} · ${esc(tournament.minutesPerLevel)} min levels${speedLabel ? ` · ${esc(speedLabel)}` : ''}${tournament.minStackBb ? ` · min. ${esc(tournament.minStackBb)} BB` : ''} · approx. duration ${esc(formatDuration(tournament.totalMinutes ?? levels.length * tournament.minutesPerLevel))}</p>
         ${renderTournamentWarning(tournament.warning)}
         ${renderChipDeal(deal, playerIds, tournament.playerCount || playerIds.length)}
         ${renderBlindSchedule(levels, tournament.minutesPerLevel, tournament.totalMinutes)}
@@ -2020,6 +2220,22 @@ function handleMatchFieldEvent(event) {
   }
 }
 
+function handleEditTournamentFieldEvent(event) {
+  const target = event.target;
+  if (!state.matchForm?.tournamentForm || !target?.closest) return;
+  if (!target.closest('#edit-tournament-section')) return;
+  if (
+    target.classList.contains('chip-denomination') ||
+    target.classList.contains('chip-quantity') ||
+    target.id === 'edit-tournament-minutes' ||
+    target.id === 'edit-tournament-min-stack' ||
+    target.id === 'edit-tournament-speed'
+  ) {
+    syncEditTournamentFromDom();
+    updateMatchPreview();
+  }
+}
+
 async function handleAddTournamentMatch() {
   syncTournamentFormFromDom();
   syncTournamentMatchFromDom();
@@ -2052,7 +2268,7 @@ async function handleAddTournamentMatch() {
       date,
       order: [...order],
       places: null,
-      tournament: buildTournamentSnapshot(result),
+      tournament: buildTournamentSnapshot(formState, result),
     });
     closeTournamentFullscreen();
     state.tournamentForm = null;
@@ -2144,6 +2360,12 @@ appEl.addEventListener('click', (event) => {
     case 'remove-chip':
       handleRemoveChip(Number(target.dataset.index));
       break;
+    case 'add-edit-chip':
+      handleAddEditChip();
+      break;
+    case 'remove-edit-chip':
+      handleRemoveEditChip(Number(target.dataset.index));
+      break;
     case 'toggle-chip-patterns':
       handleToggleChipPatterns(target.dataset.mode);
       break;
@@ -2210,6 +2432,8 @@ appEl.addEventListener('submit', (event) => {
 
 appEl.addEventListener('input', handleMatchFieldEvent);
 appEl.addEventListener('change', handleMatchFieldEvent);
+appEl.addEventListener('input', handleEditTournamentFieldEvent);
+appEl.addEventListener('change', handleEditTournamentFieldEvent);
 appEl.addEventListener('input', handleTournamentFieldEvent);
 appEl.addEventListener('change', handleTournamentFieldEvent);
 appEl.addEventListener(
