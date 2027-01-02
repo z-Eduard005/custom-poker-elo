@@ -9,7 +9,12 @@ import {
   replay,
   validatePlaces,
 } from './elo.js';
-import { DEFAULT_SPEED, SPEED_OPTIONS, calculateTournament } from './tournament.js';
+import {
+  DEFAULT_MIN_STACK_BB,
+  DEFAULT_SPEED,
+  SPEED_OPTIONS,
+  calculateTournament,
+} from './tournament.js';
 
 const appEl = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -31,7 +36,9 @@ const state = {
   editingPlayerId: null,
   editMatchId: null,
   matchForm: null, // { date: 'YYYY-MM-DD', order: [playerId, ...], ties: [boolean, ...] }
-  tournamentForm: null, // { chips: [{ denomination, quantity }], playerCount, minutesPerLevel, speed }
+  tournamentForm: null, // { chips, playerCount, minutesPerLevel, minStackBb, speed, matchDate, players }
+  tournamentFullscreen: false,
+  tournamentResult: null,
   dataUnsub: null,
 };
 
@@ -322,7 +329,10 @@ function ensureTournamentForm() {
       chips: [{ denomination: '', quantity: '' }],
       playerCount: '',
       minutesPerLevel: '',
+      minStackBb: String(DEFAULT_MIN_STACK_BB),
       speed: DEFAULT_SPEED,
+      matchDate: todayLocal(),
+      players: [],
     };
   }
   return state.tournamentForm;
@@ -338,10 +348,25 @@ function syncTournamentFormFromDom() {
   }));
   const playersEl = formEl.querySelector('#tournament-players');
   const minutesEl = formEl.querySelector('#tournament-minutes');
+  const minStackEl = formEl.querySelector('#tournament-min-stack');
   const speedEl = formEl.querySelector('#tournament-speed');
   if (playersEl) state.tournamentForm.playerCount = playersEl.value;
   if (minutesEl) state.tournamentForm.minutesPerLevel = minutesEl.value;
+  if (minStackEl) state.tournamentForm.minStackBb = minStackEl.value;
   if (speedEl) state.tournamentForm.speed = speedEl.value;
+}
+
+function syncTournamentMatchFromDom() {
+  if (!state.tournamentForm) return;
+  const matchEl = document.getElementById('tournament-match');
+  if (!matchEl) return;
+  const dateEl = matchEl.querySelector('#tournament-match-date');
+  if (dateEl) state.tournamentForm.matchDate = dateEl.value;
+  if (!Array.isArray(state.tournamentForm.players)) state.tournamentForm.players = [];
+  matchEl.querySelectorAll('.tournament-player-select').forEach((select) => {
+    const index = Number(select.dataset.index);
+    state.tournamentForm.players[index] = select.value;
+  });
 }
 
 function goStats() {
@@ -1058,6 +1083,7 @@ function renderHistory() {
                 </tbody>
               </table>
             </div>
+            ${renderMatchTournament(match.tournament, match.participants)}
           </li>`,
         )
         .join('')}
@@ -1431,54 +1457,102 @@ function renderTournament() {
             <input id="tournament-minutes" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 20" value="${esc(formState.minutesPerLevel)}" />
           </div>
           <div class="field">
+            <label for="tournament-min-stack">Min. stack (BB)</label>
+            <input id="tournament-min-stack" type="number" min="1" step="1" inputmode="numeric" placeholder="100" value="${esc(formState.minStackBb)}" />
+          </div>
+          <div class="field">
             <label for="tournament-speed">Blind growth speed</label>
             <select id="tournament-speed">${speedOptions}</select>
           </div>
         </div>
       </form>
     </section>
-    <div id="tournament-output" class="tournament-output" aria-live="polite"></div>`;
+    <div id="tournament-output" class="tournament-output" aria-live="polite"></div>
+    <div id="tournament-match"></div>`;
 }
 
-function renderTournamentResult(result) {
-  if (!result.deal) {
-    return `<section class="card"><p class="preview-empty">${esc(result.error)}</p></section>`;
-  }
-  const { deal } = result;
-  const dealCard = `<section class="card">
+function tournamentSlotName(index, playerIds) {
+  const id = playerIds?.[index];
+  return id && state.data.players[id] ? playerName(id) : `Player ${index + 1}`;
+}
+
+function formatChipList(chips) {
+  const parts = [...(chips || [])]
+    .filter((chip) => chip.count > 0)
+    .sort((a, b) => b.value - a.value)
+    .map((chip) => `${chip.count} × ${formatDecimal(chip.value)}`);
+  return parts.length ? parts.join(', ') : '—';
+}
+
+function renderChipDeal(deal, playerIds, playerCount = 0) {
+  const count = playerCount || playerIds?.length || 0;
+  const perPlayerChips = formatChipList(deal.perPlayer);
+  const setAsideText = formatChipList(deal.setAside);
+  const rows = Array.from({ length: count }, (_, index) => `<tr>
+      <td class="player-cell">${esc(tournamentSlotName(index, playerIds))}</td>
+      <td class="chips-cell">${esc(perPlayerChips)}</td>
+      <td class="num"><strong>${esc(formatDecimal(deal.stackValue))}</strong></td>
+    </tr>`).join('');
+  return `<section class="card">
       <div class="card-head">
         <h2>Chip deal</h2>
-        <span class="muted small">Stack value S = ${esc(formatDecimal(deal.stackValue))}</span>
+        <span class="muted small">${esc(count)} players · S = ${esc(formatDecimal(deal.stackValue))}</span>
+      </div>
+      <p class="hint">${
+        deal.setAsideValue > 0
+          ? `Leftover chips set aside: ${esc(setAsideText)} (${esc(formatDecimal(deal.setAsideValue))}).`
+          : 'All chips dealt evenly.'
+      }</p>
+      <div class="table-wrap">
+        <table class="data-table tournament-table">
+          <thead>
+            <tr>
+              <th>Player</th>
+              <th>Chips</th>
+              <th class="num">Stack</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+function renderBlindSchedule(levels, minutesPerLevel, totalMinutes) {
+  const count = levels?.length || 0;
+  return `<section class="card">
+      <div class="card-head">
+        <h2>Blind schedule</h2>
+        <span class="muted small">${count} ${count === 1 ? 'level' : 'levels'}</span>
       </div>
       <div class="table-wrap">
         <table class="data-table tournament-table">
           <thead>
             <tr>
-              <th>Denomination</th>
-              <th class="num">Per player</th>
-              <th class="num">Set aside</th>
+              <th class="num">Level</th>
+              <th class="num">SB / BB</th>
+              <th>Time</th>
             </tr>
           </thead>
           <tbody>
-            ${deal.perPlayer
+            ${(levels || [])
               .map(
-                (chip, index) => `<tr>
-                  <td>${formatDecimal(chip.value)}</td>
-                  <td class="num">${chip.count}</td>
-                  <td class="num">${deal.setAside[index].count}</td>
+                (level) => `<tr>
+                  <td class="num">${level.level}</td>
+                  <td class="num"><strong>${level.sb} / ${level.bb}</strong></td>
+                  <td>${formatClock(level.startMinutes)} – ${formatClock(level.endMinutes)}</td>
                 </tr>`,
               )
               .join('')}
           </tbody>
         </table>
       </div>
+      <p class="hint table-hint">Time is shown from the start to the end of each level. Approximate total duration: ${esc(formatDuration(totalMinutes ?? count * minutesPerLevel))} (${count} × ${minutesPerLevel} min).</p>
     </section>`;
-  if (result.error) {
-    return `<section class="card"><p class="preview-empty">${esc(result.error)}</p></section>${dealCard}`;
-  }
+}
 
-  const { starting, levels, totalMinutes } = result;
-  const summary = `<section class="summary-grid">
+function renderTournamentSummary(starting, deal, levels, totalMinutes, minutesPerLevel) {
+  return `<section class="summary-grid">
       <div class="card stat-card">
         <span class="stat-label">Starting blinds</span>
         <strong class="stat-value">${starting.sb} / ${starting.bb}</strong>
@@ -1492,42 +1566,125 @@ function renderTournamentResult(result) {
       <div class="card stat-card">
         <span class="stat-label">Approx. duration</span>
         <strong class="stat-value">${esc(formatDuration(totalMinutes))}</strong>
-        <span class="stat-sub">${levels.length} levels × ${result.minutesPerLevel} min</span>
+        <span class="stat-sub">${levels.length} levels × ${minutesPerLevel} min</span>
       </div>
     </section>`;
-  const scheduleCard = `<section class="card">
-      <div class="card-head">
-        <h2>Blind schedule</h2>
-        <span class="muted small">${levels.length} ${levels.length === 1 ? 'level' : 'levels'}</span>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table tournament-table">
-          <thead>
-            <tr>
-              <th class="num">Level</th>
-              <th class="num">SB / BB</th>
-              <th>Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${levels
-              .map(
-                (level) => `<tr>
-                  <td class="num">${level.level}</td>
-                  <td class="num"><strong>${level.sb} / ${level.bb}</strong></td>
-                  <td>${formatClock(level.startMinutes)} – ${formatClock(level.endMinutes)}</td>
-                </tr>`,
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-      <p class="hint table-hint">Time is shown from the start to the end of each level. Approximate total duration: ${esc(formatDuration(totalMinutes))} (${levels.length} × ${result.minutesPerLevel} min).</p>
-    </section>`;
-  return `${summary}${dealCard}${scheduleCard}`;
 }
 
-function updateTournamentOutput() {
+function renderTournamentWarning(warning) {
+  return warning ? `<p class="tournament-warning" role="status">${esc(warning)}</p>` : '';
+}
+
+function renderTournamentResult(result, playerIds) {
+  if (!result.deal) {
+    return `<section class="card"><p class="preview-empty">${esc(result.error)}</p></section>`;
+  }
+  const { deal } = result;
+  if (result.error) {
+    return `<section class="card"><p class="preview-empty">${esc(result.error)}</p></section>${renderChipDeal(deal, playerIds, result.playerCount)}`;
+  }
+  const { starting, levels, totalMinutes, minutesPerLevel } = result;
+  return `<div class="tournament-toolbar">
+      <span class="hint">${esc(SPEED_OPTIONS.find((option) => option.coefficient === result.speed)?.label || '')} blind growth · min. ${result.minStackBb} BB</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-tournament-fullscreen">Fullscreen</button>
+    </div>
+    ${renderTournamentWarning(result.warning)}
+    ${renderTournamentSummary(starting, deal, levels, totalMinutes, minutesPerLevel)}
+    ${renderChipDeal(deal, playerIds, result.playerCount)}
+    ${renderBlindSchedule(levels, minutesPerLevel, totalMinutes)}`;
+}
+
+function tournamentPlayerIds() {
+  const formState = state.tournamentForm;
+  const count = parsePositiveInteger(formState?.playerCount);
+  if (!formState || !count) return [];
+  if (!Array.isArray(formState.players)) formState.players = [];
+  while (formState.players.length < count) formState.players.push('');
+  if (formState.players.length > count) formState.players.length = count;
+  return formState.players;
+}
+
+function renderTournamentMatchSection(result) {
+  const formState = state.tournamentForm;
+  if (!formState) return '';
+  const count = parsePositiveInteger(formState.playerCount);
+  if (!count || count < MIN_PLAYERS || count > MAX_PLAYERS) {
+    return `<section class="card">
+      <div class="card-head"><h2>Add match</h2></div>
+      <p class="hint">Set a player count between ${MIN_PLAYERS} and ${MAX_PLAYERS} and choose players to add this tournament as a match.</p>
+    </section>`;
+  }
+  const players = tournamentPlayerIds();
+  const available = Object.entries(state.data.players)
+    .filter(([id, p]) => p.active !== false || players.includes(id))
+    .sort(([, a], [, b]) => String(a.name).localeCompare(String(b.name)));
+  const rows = players
+    .map((selectedId, index) => {
+      const options = available
+        .map(
+          ([id, player]) =>
+            `<option value="${esc(id)}"${id === selectedId ? ' selected' : ''}>${esc(player.name)}${player.active === false ? ' (inactive)' : ''}</option>`,
+        )
+        .join('');
+      return `<div class="place-row">
+          <label class="place-label" for="tournament-player-${index}">${ordinal(index + 1)}</label>
+          <div class="place-main">
+            <select id="tournament-player-${index}" class="tournament-player-select" data-index="${index}">
+              <option value="">Select player…</option>
+              ${options}
+            </select>
+          </div>
+        </div>`;
+    })
+    .join('');
+  const canSubmit = Boolean(result && !result.error);
+  return `<section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Add match</h2>
+          <p class="muted small">Choose players in finishing order to save this tournament with the match.</p>
+        </div>
+      </div>
+      <div class="field field-date">
+        <label for="tournament-match-date">Date</label>
+        <input id="tournament-match-date" type="date" value="${esc(formState.matchDate || todayLocal())}" />
+      </div>
+      <div class="places tournament-player-rows">${rows}</div>
+      <p class="hint table-hint">The tournament inputs and table details are stored with the match only when you add it here.</p>
+      <div class="form-actions">
+        <button type="button" class="btn btn-primary" data-action="add-tournament-match"${canSubmit ? '' : ' disabled'}>Add this match</button>
+      </div>
+    </section>`;
+}
+
+function buildTournamentSnapshot(result) {
+  const formState = state.tournamentForm;
+  const speedOption = SPEED_OPTIONS.find((option) => option.id === formState.speed);
+  const deal = result.deal;
+  return {
+    chips: formState.chips.map((row) => ({
+      denomination: parsePositiveInteger(row.denomination),
+      quantity: parsePositiveInteger(row.quantity),
+    })),
+    playerCount: result.playerCount,
+    minutesPerLevel: result.minutesPerLevel,
+    minStackBb: result.minStackBb,
+    speed: speedOption?.id || formState.speed,
+    speedCoefficient: result.speed,
+    starting: { ...result.starting },
+    levels: result.levels.map((level) => ({ ...level })),
+    totalMinutes: result.totalMinutes,
+    warning: result.warning || null,
+    deal: {
+      stackValue: deal.stackValue,
+      setAsideValue: deal.setAsideValue,
+      setAside: deal.setAside.map((chip) => ({ ...chip })),
+      perPlayer: deal.perPlayer.map((chip) => ({ ...chip })),
+    },
+  };
+}
+
+function updateTournamentOutput({ rebuildMatch = true } = {}) {
   const outputEl = document.getElementById('tournament-output');
   if (!outputEl || !state.tournamentForm) return;
   const formState = state.tournamentForm;
@@ -1539,9 +1696,120 @@ function updateTournamentOutput() {
     })),
     playerCount: parsePositiveInteger(formState.playerCount),
     minutesPerLevel: parsePositiveInteger(formState.minutesPerLevel),
+    minStackBb: parsePositiveInteger(formState.minStackBb),
     speed: speedOption?.coefficient,
   });
-  outputEl.innerHTML = renderTournamentResult(result);
+  state.tournamentResult = result;
+  const playerIds = tournamentPlayerIds();
+  outputEl.innerHTML = renderTournamentResult(result, playerIds);
+  if (rebuildMatch) {
+    const matchEl = document.getElementById('tournament-match');
+    if (matchEl) {
+      matchEl.innerHTML = renderTournamentMatchSection(result);
+      const dateEl = matchEl.querySelector('#tournament-match-date');
+      if (dateEl) dateEl.value = formState.matchDate || todayLocal();
+    }
+  }
+  if (state.tournamentFullscreen) updateTournamentFullscreen();
+}
+
+function renderTournamentFullscreenContent(result) {
+  if (!result || result.error || !result.deal) {
+    return `<p class="preview-empty">${esc(result?.error || 'Complete the tournament inputs first.')}</p>`;
+  }
+  const playerIds = tournamentPlayerIds();
+  const { starting, levels, totalMinutes, minutesPerLevel, deal } = result;
+  const speedLabel = SPEED_OPTIONS.find((option) => option.coefficient === result.speed)?.label || '';
+  return `<div class="tournament-fullscreen-inner">
+      <div class="tournament-fullscreen-head">
+        <div>
+          <span class="stat-label">Tournament</span>
+          <h2>Table setup</h2>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="close-tournament-fullscreen">Close</button>
+      </div>
+      <p class="hint">${esc(result.playerCount)} players · ${esc(speedLabel)} (×${result.speed}) · ${result.minutesPerLevel} min levels · min. ${result.minStackBb} BB</p>
+      ${renderTournamentWarning(result.warning)}
+      ${renderTournamentSummary(starting, deal, levels, totalMinutes, minutesPerLevel)}
+      <div class="tournament-fullscreen-grid">
+        ${renderChipDeal(deal, playerIds, result.playerCount)}
+        ${renderBlindSchedule(levels, minutesPerLevel, totalMinutes)}
+      </div>
+    </div>`;
+}
+
+function updateTournamentFullscreen() {
+  if (!state.tournamentFullscreen) return;
+  let overlay = document.getElementById('tournament-fullscreen');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'tournament-fullscreen';
+    overlay.className = 'tournament-fullscreen';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Tournament details');
+    overlay.addEventListener('click', (event) => {
+      if (event.target.closest('[data-action="close-tournament-fullscreen"]')) {
+        closeTournamentFullscreen();
+      }
+    });
+    document.body.appendChild(overlay);
+  }
+  overlay.innerHTML = renderTournamentFullscreenContent(state.tournamentResult);
+}
+
+function openTournamentFullscreen() {
+  syncTournamentFormFromDom();
+  syncTournamentMatchFromDom();
+  state.tournamentFullscreen = true;
+  document.body.classList.add('tournament-fullscreen-open');
+  updateTournamentFullscreen();
+  const overlay = document.getElementById('tournament-fullscreen');
+  if (overlay?.requestFullscreen) {
+    overlay.requestFullscreen().catch(() => {});
+  }
+  overlay?.querySelector('[data-action="close-tournament-fullscreen"]')?.focus();
+}
+
+function closeTournamentFullscreen(exitFullscreen = true) {
+  if (!state.tournamentFullscreen) return;
+  state.tournamentFullscreen = false;
+  document.body.classList.remove('tournament-fullscreen-open');
+  const overlay = document.getElementById('tournament-fullscreen');
+  overlay?.remove();
+  if (exitFullscreen && document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
+function renderMatchTournament(tournament, participants) {
+  if (!tournament || typeof tournament !== 'object') return '';
+  const deal = tournament.deal;
+  const levels = tournament.levels;
+  const starting = tournament.starting;
+  if (
+    !deal ||
+    !Array.isArray(deal.perPlayer) ||
+    !Array.isArray(levels) ||
+    !starting ||
+    typeof tournament.minutesPerLevel !== 'number'
+  ) {
+    return '';
+  }
+  const playerIds = (participants || []).map((row) => row.id);
+  const speedLabel =
+    tournament.speedCoefficient != null
+      ? `${SPEED_OPTIONS.find((option) => option.coefficient === tournament.speedCoefficient)?.label || 'Custom'} (×${tournament.speedCoefficient})`
+      : '';
+  return `<details class="match-tournament">
+      <summary>Tournament table · ${starting.sb}/${starting.bb} · ${levels.length} ${levels.length === 1 ? 'level' : 'levels'} · ${esc(formatDuration(tournament.totalMinutes ?? levels.length * tournament.minutesPerLevel))}</summary>
+      <div class="match-tournament-body">
+        <p class="hint">${esc(tournament.minutesPerLevel)} min levels${speedLabel ? ` · ${esc(speedLabel)}` : ''}${tournament.minStackBb ? ` · min. ${esc(tournament.minStackBb)} BB` : ''} · approx. duration ${esc(formatDuration(tournament.totalMinutes ?? levels.length * tournament.minutesPerLevel))}</p>
+        ${renderTournamentWarning(tournament.warning)}
+        ${renderChipDeal(deal, playerIds, tournament.playerCount || playerIds.length)}
+        ${renderBlindSchedule(levels, tournament.minutesPerLevel, tournament.totalMinutes)}
+      </div>
+    </details>`;
 }
 
 function renderAbout() {
@@ -1616,6 +1884,7 @@ function render() {
 
 function handleRoute() {
   const next = tabFromHash();
+  closeTournamentFullscreen();
   if (state.tab === 'add' && next !== 'add') resetMatchForm();
   state.tab = next;
   if (state.user && !state.dbError && next === 'add') ensureMatchForm();
@@ -1640,14 +1909,79 @@ function handleMatchFieldEvent(event) {
   }
 }
 
+async function handleAddTournamentMatch() {
+  syncTournamentFormFromDom();
+  syncTournamentMatchFromDom();
+  const formState = state.tournamentForm;
+  const result = state.tournamentResult;
+  if (!formState) return;
+  if (!result || result.error) {
+    showToast(result?.error || 'Complete the tournament inputs first.', 'error');
+    return;
+  }
+  const count = parsePositiveInteger(formState.playerCount);
+  if (!count || count < MIN_PLAYERS || count > MAX_PLAYERS) {
+    showToast(`Choose between ${MIN_PLAYERS} and ${MAX_PLAYERS} players to add a match.`, 'error');
+    return;
+  }
+  const order = Array.from({ length: count }, (_, index) => formState.players?.[index] || '');
+  const date = formState.matchDate || todayLocal();
+  const preview = previewMatch(state.data.players, state.data.matches, date, order, null, null);
+  if (preview.error) {
+    showToast(preview.error, 'error');
+    return;
+  }
+  const button = document.querySelector('[data-action="add-tournament-match"]');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Saving…';
+  }
+  try {
+    await state.backend.addMatch({
+      date,
+      order: [...order],
+      places: null,
+      tournament: buildTournamentSnapshot(result),
+    });
+    closeTournamentFullscreen();
+    state.tournamentForm = null;
+    state.tournamentResult = null;
+    showToast('Match saved — ratings recalculated', 'success');
+    goStats();
+  } catch (err) {
+    showToast(friendlyError(err), 'error');
+    if (button?.isConnected) {
+      button.disabled = false;
+      button.textContent = 'Add this match';
+    }
+  }
+}
+
 function handleTournamentFieldEvent(event) {
   const target = event.target;
   if (!state.tournamentForm || !target?.classList) return;
+  if (target.id === 'tournament-match-date') {
+    state.tournamentForm.matchDate = target.value;
+    return;
+  }
+  if (target.classList.contains('tournament-player-select')) {
+    if (!Array.isArray(state.tournamentForm.players)) state.tournamentForm.players = [];
+    state.tournamentForm.players[Number(target.dataset.index)] = target.value;
+    const matchEl = document.getElementById('tournament-match');
+    matchEl?.querySelectorAll('.tournament-player-select').forEach((select) => {
+      const selected = state.tournamentForm.players[Number(select.dataset.index)] || '';
+      const duplicate = Boolean(selected) && state.tournamentForm.players.filter((id) => id === selected).length > 1;
+      select.classList.toggle('invalid', duplicate);
+    });
+    updateTournamentOutput({ rebuildMatch: false });
+    return;
+  }
   if (
     target.classList.contains('chip-denomination') ||
     target.classList.contains('chip-quantity') ||
     target.id === 'tournament-players' ||
     target.id === 'tournament-minutes' ||
+    target.id === 'tournament-min-stack' ||
     target.id === 'tournament-speed'
   ) {
     syncTournamentFormFromDom();
@@ -1699,6 +2033,15 @@ appEl.addEventListener('click', (event) => {
     case 'remove-chip':
       handleRemoveChip(Number(target.dataset.index));
       break;
+    case 'open-tournament-fullscreen':
+      openTournamentFullscreen();
+      break;
+    case 'close-tournament-fullscreen':
+      closeTournamentFullscreen();
+      break;
+    case 'add-tournament-match':
+      handleAddTournamentMatch();
+      break;
     case 'edit-player':
       state.editingPlayerId = id;
       render();
@@ -1745,7 +2088,33 @@ appEl.addEventListener('input', handleMatchFieldEvent);
 appEl.addEventListener('change', handleMatchFieldEvent);
 appEl.addEventListener('input', handleTournamentFieldEvent);
 appEl.addEventListener('change', handleTournamentFieldEvent);
+appEl.addEventListener(
+  'wheel',
+  (event) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement && target.type === 'number') {
+      event.preventDefault();
+    }
+  },
+  { passive: false },
+);
+appEl.addEventListener('keydown', (event) => {
+  const target = event.target;
+  if (
+    (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+    target instanceof HTMLInputElement &&
+    target.type === 'number'
+  ) {
+    event.preventDefault();
+  }
+});
 window.addEventListener('hashchange', handleRoute);
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && state.tournamentFullscreen) closeTournamentFullscreen();
+});
+document.addEventListener('fullscreenchange', () => {
+  if (state.tournamentFullscreen && !document.fullscreenElement) closeTournamentFullscreen(false);
+});
 
 /* ------------------------------------------------------------------ */
 /* Boot                                                                */

@@ -9,6 +9,7 @@ export const SPEED_OPTIONS = [
 ];
 
 export const DEFAULT_SPEED = 'normal';
+export const DEFAULT_MIN_STACK_BB = 100;
 
 const NICE_SB_BASES = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5];
 
@@ -59,6 +60,10 @@ export function canMake(amount, chips) {
   return reachable[amount] === 1;
 }
 
+function pairBuildable(sb, chips) {
+  return canMake(sb, chips) && canMake(sb * 2, chips);
+}
+
 // Splits each denomination evenly between players; the remainder is set aside.
 export function dealChips(chipRows, playerCount) {
   const perPlayer = [];
@@ -76,7 +81,7 @@ export function dealChips(chipRows, playerCount) {
   return { perPlayer, setAside, stackValue, setAsideValue };
 }
 
-function validateInputs({ chips, playerCount, minutesPerLevel, speed }) {
+function validateInputs({ chips, playerCount, minutesPerLevel, speed, minStackBb }) {
   if (!Array.isArray(chips) || chips.length === 0) {
     return 'Add at least one chip denomination.';
   }
@@ -99,6 +104,9 @@ function validateInputs({ chips, playerCount, minutesPerLevel, speed }) {
   if (!Number.isInteger(minutesPerLevel) || minutesPerLevel <= 0) {
     return 'Minutes per blind level must be a whole number greater than 0.';
   }
+  if (!Number.isInteger(minStackBb) || minStackBb <= 0) {
+    return 'Minimum starting stack must be a whole number greater than 0.';
+  }
   if (!SPEED_OPTIONS.some((option) => option.coefficient === speed)) {
     return 'Choose a valid blind growth speed.';
   }
@@ -106,30 +114,45 @@ function validateInputs({ chips, playerCount, minutesPerLevel, speed }) {
 }
 
 // Returns { error } / { deal, error } on invalid input or no starting blind,
-// otherwise { deal, starting, levels, totalMinutes, ... }.
-export function calculateTournament({ chips, playerCount, minutesPerLevel, speed }) {
-  const inputError = validateInputs({ chips, playerCount, minutesPerLevel, speed });
+// otherwise { deal, starting, levels, totalMinutes, warning, ... }.
+export function calculateTournament({
+  chips,
+  playerCount,
+  minutesPerLevel,
+  speed,
+  minStackBb = DEFAULT_MIN_STACK_BB,
+}) {
+  const inputError = validateInputs({ chips, playerCount, minutesPerLevel, speed, minStackBb });
   if (inputError) return { error: inputError };
 
   const deal = dealChips(chips, playerCount);
   const stackValue = deal.stackValue;
-
-  // Starting blinds: largest nice SB with BB * 100 <= S, buildable from one stack.
   const perPlayerChips = deal.perPlayer.filter((chip) => chip.count > 0);
-  const maxStartingSb = Math.floor(stackValue / 200);
+
+  // Starting blinds: largest nice SB with BB * minStackBb <= S, buildable from
+  // one player's stack. If no nice blind works, fall back to any buildable pair.
+  let usedFallback = false;
+  const maxStartingSb = Math.floor(stackValue / (2 * minStackBb));
   let starting = null;
   for (const sb of niceSbValues(maxStartingSb).reverse()) {
-    const bb = sb * 2;
-    if (canMake(sb, perPlayerChips) && canMake(bb, perPlayerChips)) {
-      starting = { sb, bb, stackBb: stackValue / bb };
+    if (pairBuildable(sb, perPlayerChips)) {
+      starting = { sb, bb: sb * 2, stackBb: stackValue / (sb * 2) };
       break;
+    }
+  }
+  if (!starting) {
+    for (let sb = maxStartingSb; sb >= 1; sb--) {
+      if (pairBuildable(sb, perPlayerChips)) {
+        starting = { sb, bb: sb * 2, stackBb: stackValue / (sb * 2) };
+        usedFallback = true;
+        break;
+      }
     }
   }
   if (!starting) {
     return {
       deal,
-      error:
-        'No starting blind found — the starting stack must be at least 100 BB and both blinds must be buildable from one player’s chips.',
+      error: `No starting blind found — the starting stack must be at least ${minStackBb} BB and both blinds must be buildable from one player’s chips.`,
     };
   }
 
@@ -140,6 +163,7 @@ export function calculateTournament({ chips, playerCount, minutesPerLevel, speed
   }));
   const allDealtValue = allDealtChips.reduce((sum, chip) => sum + chip.value * chip.count, 0);
   const niceValues = niceSbValues(Math.floor(allDealtValue / 2));
+  const maxNextSb = Math.floor(allDealtValue / 2);
   const finalThreshold = (stackValue * playerCount) / 20;
   const levels = [
     {
@@ -154,12 +178,21 @@ export function calculateTournament({ chips, playerCount, minutesPerLevel, speed
   let previousSb = starting.sb;
   while (levels[levels.length - 1].bb < finalThreshold) {
     const target = previousSb * speed;
-    const nextSb = niceValues.find(
+    let nextSb = niceValues.find(
       (value) =>
         value + 1e-9 >= target &&
-        canMake(value, allDealtChips) &&
-        canMake(value * 2, allDealtChips),
+        pairBuildable(value, allDealtChips),
     );
+    if (nextSb == null) {
+      const first = Math.ceil(target - 1e-9);
+      for (let value = first; value <= maxNextSb; value++) {
+        if (pairBuildable(value, allDealtChips)) {
+          nextSb = value;
+          usedFallback = true;
+          break;
+        }
+      }
+    }
     if (nextSb == null) break;
     const endMinutes = (levels.length + 1) * minutesPerLevel;
     levels.push({
@@ -180,5 +213,9 @@ export function calculateTournament({ chips, playerCount, minutesPerLevel, speed
     playerCount,
     minutesPerLevel,
     speed,
+    minStackBb,
+    warning: usedFallback
+      ? 'The chip set cannot make the nice blind ladder — alternative buildable blinds are used, so the ladder may be uneven.'
+      : null,
   };
 }

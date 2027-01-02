@@ -238,6 +238,8 @@ function toMatchList(matches) {
       createdAt: Number(raw.createdAt) || 0,
       order: Array.isArray(raw.order) ? raw.order.filter((x) => typeof x === 'string') : [],
       places: raw.places == null ? null : raw.places,
+      tournament:
+        raw.tournament && typeof raw.tournament === 'object' ? raw.tournament : null,
     });
   }
   return list;
@@ -317,6 +319,7 @@ export function replay(players = {}, matches = {}) {
       baseK,
       calibration: rows.some((row) => row.k > baseK),
       participants: rows,
+      tournament: match.tournament,
     });
   }
 

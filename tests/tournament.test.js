@@ -183,3 +183,57 @@ test('tournament validation and starting-blind errors', () => {
   assert.match(small.error, /No starting blind/);
   assert.equal(small.deal.stackValue, 100);
 });
+
+test('non-nice buildable blinds are used with a warning instead of an error', () => {
+  const rows = chips([
+    [7, 1000],
+    [14, 500],
+  ]);
+  const result = calculateTournament({
+    chips: rows,
+    playerCount: 2,
+    minutesPerLevel: 20,
+    speed: 1.5,
+  });
+  assert.equal(result.error, undefined);
+  assert.match(result.warning, /uneven|ladder/i);
+  assert.equal(result.starting.sb, 35);
+  assert.equal(result.starting.bb, 70);
+  assert.equal(result.starting.stackBb, 100);
+  assert.ok(result.levels.length > 1);
+  for (const level of result.levels) {
+    assert.equal(level.bb, level.sb * 2);
+    assert.equal(Number.isInteger(level.sb), true);
+  }
+});
+
+test('minimum starting stack is configurable and defaults to 100 BB', () => {
+  const rows = chips([
+    [1, 200],
+    [5, 40],
+    [10, 20],
+    [25, 16],
+    [50, 4],
+  ]);
+  const custom = calculateTournament({
+    chips: rows,
+    playerCount: 2,
+    minutesPerLevel: 20,
+    speed: 1.5,
+    minStackBb: 250,
+  });
+  assert.equal(custom.error, undefined);
+  assert.equal(custom.minStackBb, 250);
+  assert.equal(custom.starting.sb, 1);
+  assert.equal(custom.starting.bb, 2);
+  assert.equal(custom.starting.stackBb, 300);
+
+  const invalid = calculateTournament({
+    chips: rows,
+    playerCount: 2,
+    minutesPerLevel: 20,
+    speed: 1.5,
+    minStackBb: 0,
+  });
+  assert.match(invalid.error, /Minimum starting stack/);
+});

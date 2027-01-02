@@ -71,20 +71,25 @@ export async function createDemoBackend() {
       emit();
     },
 
-    async addMatch({ date, order, places = null }) {
+    async addMatch({ date, order, places = null, tournament = null }) {
       const id = nextId();
       data.matches[id] = { date, order: [...order], createdAt: Date.now() };
       if (Array.isArray(places)) data.matches[id].places = [...places];
+      if (tournament && typeof tournament === 'object') data.matches[id].tournament = clone(tournament);
       emit();
       return id;
     },
 
-    async updateMatch(id, { date, order, places = null }) {
+    async updateMatch(id, { date, order, places = null, tournament }) {
       if (!data.matches[id]) return;
       data.matches[id].date = date;
       data.matches[id].order = [...order];
       if (Array.isArray(places)) data.matches[id].places = [...places];
       else delete data.matches[id].places;
+      if (tournament !== undefined) {
+        if (tournament && typeof tournament === 'object') data.matches[id].tournament = clone(tournament);
+        else delete data.matches[id].tournament;
+      }
       emit();
     },
 
