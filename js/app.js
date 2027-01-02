@@ -53,7 +53,8 @@ const state = {
   tournamentFullscreen: false,
   tournamentResult: null,
   chipPatterns: loadChipPatterns(), // up to CHIP_PATTERN_SLOTS chip row arrays, persisted in localStorage
-  chipPatternMode: null, // null | 'save' | 'load'
+  chipPatternMode: null, // null | 'save' | 'load' for the Tournament tab
+  editChipPatternMode: null, // null | 'save' | 'load' for Edit match
   dataUnsub: null,
 };
 
@@ -290,6 +291,7 @@ async function doLogout() {
 function resetMatchForm() {
   state.matchForm = null;
   state.editMatchId = null;
+  state.editChipPatternMode = null;
 }
 
 function ensureMatchForm() {
@@ -545,6 +547,7 @@ function startEditMatch(id) {
   }
   state.editingPlayerId = null;
   state.editMatchId = id;
+  state.editChipPatternMode = null;
   state.matchForm = {
     date: typeof match.date === 'string' ? match.date : todayLocal(),
     order: [...order],
@@ -815,6 +818,65 @@ function handleRemoveEditChip(index) {
   render();
   const rows = document.querySelectorAll('#edit-chip-rows .chip-row');
   rows[Math.min(index, rows.length - 1)]?.querySelector('.chip-denomination')?.focus();
+}
+
+function handleToggleEditChipPatterns(mode) {
+  if (mode !== 'save' && mode !== 'load') return;
+  syncMatchFormFromDom();
+  syncEditTournamentFromDom();
+  state.editChipPatternMode = state.editChipPatternMode === mode ? null : mode;
+  render();
+  if (state.editChipPatternMode) {
+    document.querySelector('#edit-tournament-section .chip-pattern-slot:not(:disabled)')?.focus();
+  }
+}
+
+function handleSaveEditChipPattern(slot) {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= CHIP_PATTERN_SLOTS) return;
+  syncMatchFormFromDom();
+  syncEditTournamentFromDom();
+  const tournamentForm = state.matchForm?.tournamentForm;
+  if (!tournamentForm) return;
+  const rows = tournamentForm.chips.map((row) => ({
+    denomination: parsePositiveInteger(row.denomination),
+    quantity: parsePositiveInteger(row.quantity),
+  }));
+  const error = validateChipRows(rows);
+  if (error) {
+    showToast(error, 'error');
+    return;
+  }
+  const existed = Boolean(state.chipPatterns[slot]);
+  state.chipPatterns[slot] = rows;
+  state.editChipPatternMode = null;
+  const persisted = persistChipPatterns();
+  render();
+  showToast(
+    persisted
+      ? `Pattern ${slot + 1} ${existed ? 'updated' : 'saved'}`
+      : `Pattern ${slot + 1} saved for this session only — browser storage is unavailable`,
+    persisted ? 'success' : 'error',
+  );
+}
+
+function handleLoadEditChipPattern(slot) {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= CHIP_PATTERN_SLOTS) return;
+  const pattern = state.chipPatterns[slot];
+  if (!pattern) {
+    showToast(`Pattern ${slot + 1} is empty.`, 'error');
+    return;
+  }
+  syncMatchFormFromDom();
+  syncEditTournamentFromDom();
+  const tournamentForm = state.matchForm?.tournamentForm;
+  if (!tournamentForm) return;
+  tournamentForm.chips = pattern.map((row) => ({
+    denomination: String(row.denomination),
+    quantity: String(row.quantity),
+  }));
+  state.editChipPatternMode = null;
+  render();
+  showToast(`Pattern ${slot + 1} loaded`, 'success');
 }
 
 async function handleMatchSubmit(form) {
@@ -1683,9 +1745,12 @@ function renderEditTournamentSection(formState) {
           <div class="places-actions chip-actions">
             <div class="chip-action-buttons">
               <button type="button" class="btn btn-secondary btn-sm" data-action="add-edit-chip">+ Add chip</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-edit-chip-patterns" data-mode="save" aria-expanded="${state.editChipPatternMode === 'save'}">Save</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-edit-chip-patterns" data-mode="load" aria-expanded="${state.editChipPatternMode === 'load'}">Load</button>
             </div>
             <span class="hint">Positive whole numbers; each denomination can appear once.</span>
           </div>
+          ${renderChipPatternChooser('edit')}
         </div>
         <div class="tournament-settings edit-tournament-settings">
           <div class="field">
@@ -1710,11 +1775,15 @@ function formatChipPattern(rows) {
   return rows.map((row) => `${row.quantity} × ${row.denomination}`).join(', ');
 }
 
-function renderChipPatternChooser() {
-  const mode = state.chipPatternMode;
+function renderChipPatternChooser(context = 'tournament') {
+  const isEdit = context === 'edit';
+  const mode = isEdit ? state.editChipPatternMode : state.chipPatternMode;
   if (!mode) return '';
   const isSave = mode === 'save';
-  const action = isSave ? 'save-chip-pattern' : 'load-chip-pattern';
+  const action = isSave
+    ? isEdit ? 'save-edit-chip-pattern' : 'save-chip-pattern'
+    : isEdit ? 'load-edit-chip-pattern' : 'load-chip-pattern';
+  const closeAction = isEdit ? 'close-edit-chip-patterns' : 'close-chip-patterns';
   const slots = Array.from({ length: CHIP_PATTERN_SLOTS }, (_, index) => {
     const pattern = state.chipPatterns[index];
     const disabled = !isSave && !pattern;
@@ -1727,7 +1796,7 @@ function renderChipPatternChooser() {
   return `<div class="chip-pattern-chooser" role="group" aria-label="${isSave ? 'Save chip pattern' : 'Load chip pattern'}">
       <div class="chip-pattern-head">
         <span class="chip-pattern-title">${isSave ? 'Save current chips to' : 'Load saved chips'}</span>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="close-chip-patterns">Cancel</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="${closeAction}">Cancel</button>
       </div>
       <div class="chip-pattern-slots">${slots}</div>
       <p class="hint">${isSave ? 'Choose a slot. An existing pattern will be replaced.' : 'Choose a slot to replace the chip rows.'}</p>
@@ -2196,6 +2265,7 @@ function handleRoute() {
   const next = tabFromHash();
   closeTournamentFullscreen();
   state.chipPatternMode = null;
+  state.editChipPatternMode = null;
   if (state.tab === 'add' && next !== 'add') resetMatchForm();
   state.tab = next;
   if (state.user && !state.dbError && next === 'add') ensureMatchForm();
@@ -2366,6 +2436,19 @@ appEl.addEventListener('click', (event) => {
     case 'remove-edit-chip':
       handleRemoveEditChip(Number(target.dataset.index));
       break;
+    case 'toggle-edit-chip-patterns':
+      handleToggleEditChipPatterns(target.dataset.mode);
+      break;
+    case 'save-edit-chip-pattern':
+      handleSaveEditChipPattern(Number(target.dataset.slot));
+      break;
+    case 'load-edit-chip-pattern':
+      handleLoadEditChipPattern(Number(target.dataset.slot));
+      break;
+    case 'close-edit-chip-patterns':
+      state.editChipPatternMode = null;
+      render();
+      break;
     case 'toggle-chip-patterns':
       handleToggleChipPatterns(target.dataset.mode);
       break;
@@ -2461,6 +2544,9 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && state.tournamentFullscreen) closeTournamentFullscreen();
   else if (event.key === 'Escape' && state.chipPatternMode) {
     state.chipPatternMode = null;
+    render();
+  } else if (event.key === 'Escape' && state.editChipPatternMode) {
+    state.editChipPatternMode = null;
     render();
   }
 });
