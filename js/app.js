@@ -2641,13 +2641,42 @@ function handleToggleTournamentPause() {
   document.getElementById('runner-pause')?.focus();
 }
 
+function pulseTournamentSaveButton() {
+  const button = document.querySelector('[data-action="add-tournament-match"]');
+  if (!button || button.disabled) return;
+  try {
+    button.animate(
+      [
+        { borderColor: 'rgba(242, 201, 76, 0)', boxShadow: '0 0 0 0 rgba(242, 201, 76, 0)' },
+        {
+          borderColor: 'rgba(242, 201, 76, 1)',
+          boxShadow: '0 0 0 4px rgba(242, 201, 76, 0.32)',
+          offset: 0.5,
+        },
+        { borderColor: 'rgba(242, 201, 76, 0)', boxShadow: '0 0 0 0 rgba(242, 201, 76, 0)' },
+      ],
+      { duration: 520, iterations: 5, easing: 'ease-in-out' },
+    );
+  } catch {
+    // Web Animations are widely supported; the scroll still reveals the button.
+  }
+}
+
 function scrollToTournamentMatchSection() {
   const target = document.getElementById('tournament-match');
   if (!target) return;
+  const saveButton = target.querySelector('[data-action="add-tournament-match"]');
   const topbar = document.querySelector('.topbar');
   const stickyOffset = (topbar?.getBoundingClientRect().height || 72) + 12;
-  const top = window.scrollY + target.getBoundingClientRect().top - stickyOffset;
+  const sectionTop = window.scrollY + target.getBoundingClientRect().top - stickyOffset;
+  let top = sectionTop;
+  if (saveButton) {
+    const buttonBottom = window.scrollY + saveButton.getBoundingClientRect().bottom;
+    const revealButton = buttonBottom - window.innerHeight + 20;
+    top = Math.max(top, revealButton);
+  }
   window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  window.setTimeout(pulseTournamentSaveButton, 520);
 }
 
 function goToTournamentMatchForFinish() {
