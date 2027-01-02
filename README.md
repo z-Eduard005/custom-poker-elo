@@ -6,7 +6,7 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Full statistics** – leaderboard, selectable player detail (Elo chart, win rate, average finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, optionally ticking **Tie with previous place** when players share a finish (e.g. two players eliminated together for 2nd), and see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
-- **About** – short description of how ratings work (including tied places) and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, confirmed by the Dictator.
+- **About** – short description of how ratings work (including tied places) and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, ties only when both eliminated players had the exact same stack amount (otherwise the bigger stack takes the higher place even if both were eliminated together), confirmed by the Dictator.
 
 The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
 rating changes, and Largest Remainder rounding:
@@ -52,8 +52,10 @@ derived by replaying matches in chronological order (`date`, then creation time,
 A match may store an optional `places` array aligned with `order` using standard competition
 ranking (the first player is 1st and always unique; each later player either ties the previous
 place from 2nd downward or takes the next position, skipping places consumed by a tie). Tied 1st
-place is rejected. For example, in a 5-player game where two players are eliminated together for
-2nd:
+place is rejected. House rules only allow a tie when both eliminated players had the **exact same
+stack amount**; if their stacks differ, the player with the bigger stack takes the higher place
+even when they were eliminated together, so no tie should be recorded. For example, in a 5-player
+game where two players with equal stacks are eliminated together for 2nd:
 
 ```text
 order  = [Alice, Bob, Carol, Dave, Eve]

@@ -1302,7 +1302,7 @@ function renderAddMatch() {
       </div>
       <div class="places-actions">
         <button type="button" class="btn btn-secondary btn-sm" data-action="add-place" ${formState.order.length >= MAX_PLAYERS ? 'disabled' : ''}>+ Add player</button>
-        <span class="hint">${MIN_PLAYERS}–${MAX_PLAYERS} players. Add one place per participant; tick “Tie with previous place” when players share a place.</span>
+        <span class="hint">${MIN_PLAYERS}–${MAX_PLAYERS} players. Add one place per participant; tick “Tie with previous place” only when the eliminated players had the exact same stack amount.</span>
       </div>
       <div id="match-preview" class="preview" aria-live="polite"></div>
       <div class="form-actions">
@@ -1339,6 +1339,7 @@ function renderAbout() {
           <ul class="about-list">
             <li>Only <strong>No-Limit Texas Hold’em</strong> tournaments count.</li>
             <li>Every counted tournament has <strong>2–9 players</strong>.</li>
+            <li>Players can tie only when both eliminated players had the <strong>exact same stack amount</strong>; otherwise the player with the bigger stack takes the higher place even if both were eliminated together.</li>
             <li>Results are official only when confirmed by the <strong>Dictator</strong>.</li>
           </ul>
         </div>
