@@ -10,8 +10,43 @@ export const SPEED_OPTIONS = [
 
 export const DEFAULT_SPEED = 'normal';
 export const DEFAULT_MIN_STACK_BB = 100;
+export const CHIP_PATTERN_SLOTS = 3;
 
 const NICE_SB_BASES = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 7.5];
+
+export function validateChipRows(chips) {
+  if (!Array.isArray(chips) || chips.length === 0) {
+    return 'Add at least one chip denomination.';
+  }
+  const seen = new Set();
+  for (const row of chips) {
+    if (!Number.isInteger(row?.denomination) || row.denomination <= 0) {
+      return 'Chip denominations must be positive whole numbers.';
+    }
+    if (!Number.isInteger(row?.quantity) || row.quantity <= 0) {
+      return 'Chip quantities must be positive whole numbers.';
+    }
+    if (seen.has(row.denomination)) {
+      return 'Chip denominations must be unique.';
+    }
+    seen.add(row.denomination);
+  }
+  return null;
+}
+
+export function sanitizeChipPatterns(raw) {
+  const slots = Array.from({ length: CHIP_PATTERN_SLOTS }, () => null);
+  if (!Array.isArray(raw)) return slots;
+  for (let index = 0; index < CHIP_PATTERN_SLOTS; index++) {
+    const rows = raw[index];
+    if (!Array.isArray(rows) || validateChipRows(rows)) continue;
+    slots[index] = rows.map((row) => ({
+      denomination: row.denomination,
+      quantity: row.quantity,
+    }));
+  }
+  return slots;
+}
 
 // Generates integer nice small-blind values: each base multiplied by powers of
 // 10, keeping only whole-number results (1, 2, 3, 4, 5, 6, 10, 15, 20, ...).
@@ -82,22 +117,8 @@ export function dealChips(chipRows, playerCount) {
 }
 
 function validateInputs({ chips, playerCount, minutesPerLevel, speed, minStackBb }) {
-  if (!Array.isArray(chips) || chips.length === 0) {
-    return 'Add at least one chip denomination.';
-  }
-  const seen = new Set();
-  for (const row of chips) {
-    if (!Number.isInteger(row?.denomination) || row.denomination <= 0) {
-      return 'Chip denominations must be positive whole numbers.';
-    }
-    if (!Number.isInteger(row?.quantity) || row.quantity <= 0) {
-      return 'Chip quantities must be positive whole numbers.';
-    }
-    if (seen.has(row.denomination)) {
-      return 'Chip denominations must be unique.';
-    }
-    seen.add(row.denomination);
-  }
+  const chipError = validateChipRows(chips);
+  if (chipError) return chipError;
   if (!Number.isInteger(playerCount) || playerCount < 2) {
     return 'Number of players must be a whole number of at least 2.';
   }

@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHIP_PATTERN_SLOTS,
   DEFAULT_SPEED,
   SPEED_OPTIONS,
   calculateTournament,
   canMake,
   dealChips,
   niceSbValues,
+  sanitizeChipPatterns,
+  validateChipRows,
 } from '../js/tournament.js';
 
 const chips = (entries) =>
@@ -205,6 +208,51 @@ test('non-nice buildable blinds are used with a warning instead of an error', ()
     assert.equal(level.bb, level.sb * 2);
     assert.equal(Number.isInteger(level.sb), true);
   }
+});
+
+test('chip rows are validated for saving patterns', () => {
+  assert.equal(CHIP_PATTERN_SLOTS, 3);
+  assert.equal(validateChipRows(chips([[25, 100]])), null);
+  assert.match(validateChipRows([]), /at least one chip/);
+  assert.match(validateChipRows(chips([[0, 10]])), /denominations.*positive whole/);
+  assert.match(validateChipRows(chips([[25, 0]])), /quantities.*positive whole/);
+  assert.match(validateChipRows(chips([[25, 1.5]])), /quantities.*positive whole/);
+  assert.match(
+    validateChipRows(chips([
+      [25, 10],
+      [25, 20],
+    ])),
+    /unique/,
+  );
+});
+
+test('saved chip patterns are sanitized into three valid slots', () => {
+  const empty = sanitizeChipPatterns(null);
+  assert.deepEqual(empty, [null, null, null]);
+
+  const patterns = sanitizeChipPatterns([
+    chips([[100, 50], [25, 100]]),
+    chips([[10, 0]]),
+    'bad',
+    chips([[5, 20]]),
+  ]);
+  assert.deepEqual(patterns, [
+    [
+      { denomination: 100, quantity: 50 },
+      { denomination: 25, quantity: 100 },
+    ],
+    null,
+    null,
+  ]);
+  // Extra entries beyond the three slots are ignored.
+  const four = sanitizeChipPatterns([
+    chips([[1, 1]]),
+    chips([[2, 2]]),
+    chips([[3, 3]]),
+    chips([[4, 4]]),
+  ]);
+  assert.equal(four.length, 3);
+  assert.deepEqual(four[2], [{ denomination: 3, quantity: 3 }]);
 });
 
 test('minimum starting stack is configurable and defaults to 100 BB', () => {

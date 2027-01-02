@@ -6,7 +6,7 @@ A small, private poker Elo tracker. Static HTML/CSS/JS, no build step, backed by
 - **Full statistics** – leaderboard, selectable player detail (Elo chart, win rate, average finish, peak/lowest Elo, biggest gain/loss, match log) and the full match history with edit/delete.
 - **Players** – add, rename, change starting Elo, deactivate/reactivate, delete (only if the player has no matches).
 - **Add match** – pick a date and 2–9 players in finishing order, optionally ticking **Tie with previous place** when players share a finish (e.g. two players eliminated together for 2nd), and see the projected Elo change live before saving. Editing or deleting a match, or adding a backdated one, automatically replays history and recalculates every affected rating.
-- **Tournament** – bonus chip deal and blind-schedule calculator: split chip denominations between players (keeping remainders aside), generate buildable starting blinds and blind levels using the chosen growth speed and configurable minimum stack (default 100 BB), fall back to non-standard buildable blinds with a yellow warning when the nice ladder cannot be formed, show a fullscreen table view, and optionally save the tournament setup with a match via the player chooser and **Add this match** (shown later in match history).
+- **Tournament** – bonus chip deal and blind-schedule calculator: split chip denominations between players (keeping remainders aside), generate buildable starting blinds and blind levels using the chosen growth speed and configurable minimum stack (default 100 BB), fall back to non-standard buildable blinds with a yellow warning when the nice ladder cannot be formed, show a fullscreen table view, optionally save the tournament setup with a match via the player chooser and **Add this match** (shown later in match history), and save/load up to 3 chip patterns in the browser via the **Save** / **Load** buttons.
 - **About** – short description of how ratings work (including tied places) and the house rules: only No-Limit Texas Hold’em tournaments with 2–9 players, ties only when both eliminated players had the exact same stack amount (otherwise the bigger stack takes the higher place even if both were eliminated together), confirmed by the Dictator.
 
 The Elo formula uses a variance-stabilized K factor, a ×1.2 boost for provisional newcomers' own
@@ -343,7 +343,7 @@ Yes — you do not need to clear or archive history.
 npm test
 ```
 
-Runs the Node built-in test runner against `js/elo.js` and `js/tournament.js` (43 tests). The
+Runs the Node built-in test runner against `js/elo.js` and `js/tournament.js` (45 tests). The
 Elo suite covers the variance-stabilized K formula, coefficient and rating divider (including
 normal 20-win and boosted 20-win heads-up scenarios), expected score, Largest Remainder rounding
 for zero-sum and non-zero totals across 2–9 players, provisional status (5 games),
@@ -353,7 +353,7 @@ ordering/tie-breaks, backdated insertion, edits, validation, custom starting Elo
 handling of corrupted matches. The tournament suite covers chip dealing/remainders, bounded
 `canMake` chip checks, generated nice blind values, starting blinds, configurable minimum stack,
 growth-speed schedules, non-nice fallback schedules with warnings, buildable blinds with limited
-chips and validation/error cases.
+chips, chip-pattern validation/sanitizing for the 3 browser-saved slots and validation/error cases.
 
 ---
 
@@ -367,7 +367,7 @@ scripts/build.js        Build script for static hosting: copies app to dist/, ge
 netlify.toml            Netlify config: build command, publish dir, no-store for config.js
 js/
   elo.js                Pure Elo engine: computeMatchDeltas, kFactor, largestRemainderRound, replay, ratingsBefore, previewMatch, K/provisional/newcomer-boost constants
-  tournament.js         Pure tournament calculator: canMake, dealChips, niceSbValues, calculateTournament, speed options, min-stack default
+  tournament.js         Pure tournament calculator: canMake, dealChips, niceSbValues, calculateTournament, chip-pattern helpers, speed options, min-stack default
   app.js                State, rendering, auth gate, forms, live preview, event handling
   firebase-backend.js   Firebase Auth + Realtime Database adapter (10.14.1 modular SDK from CDN)
   demo-backend.js       In-memory backend for ?demo=1
